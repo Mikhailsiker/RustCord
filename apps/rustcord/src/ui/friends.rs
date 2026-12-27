@@ -113,7 +113,7 @@ fn pill(ui: &mut Ui, t: &Theme, label: &str, kind: Pill, badge: usize) -> Respon
     ui.painter().galley(pos2(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0), galley, fg);
     if let Some(g) = badge_g {
         let b = Rect::from_min_size(pos2(rect.left() + 12.0 + text_w + 8.0, rect.center().y - 8.0), vec2(badge_w, 16.0));
-        ui.painter().rect_filled(b, 8.0, Color32::from_rgb(0xf2, 0x3f, 0x43));
+        ui.painter().rect_filled(b, 8.0, Color32::from_rgb(210, 45, 57));
         ui.painter().galley(b.center() - g.size() / 2.0, g, Color32::WHITE);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)

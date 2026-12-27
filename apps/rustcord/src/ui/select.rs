@@ -39,7 +39,7 @@ fn scroll_flag() -> egui::Id {
 
 /// The field's fill (Discord's --input-background-default).
 pub fn field_fill(t: &Theme) -> Color32 {
-    Color32::from_black_alpha(if t.light { 10 } else { 31 })
+    t.controls.field
 }
 
 /// Lays `text` out on one line at most `max_w` wide, 16 px unless it says
@@ -133,7 +133,8 @@ impl Select {
                 // Discord's focus ring: 2 px of accent drawn inside the edge.
                 p.rect_stroke(rect.shrink(1.0), 7.0, Stroke::new(2.0_f32, t.accent));
             } else {
-                p.rect_stroke(rect.shrink(0.5), 8.0, Stroke::new(1.0_f32, crate::style::overlay(0.2)));
+                // (--input-border-default, the same as a toast's --border-normal.)
+                p.rect_stroke(rect.shrink(0.5), 8.0, Stroke::new(1.0_f32, t.toast.border));
             }
             let x = rect.left() + 13.0 + self.emoji.as_deref().map_or(0.0, |e| paint_emoji(ui, e, pos2(rect.left() + 13.0, rect.center().y)));
             let galley = one_line(ui, &t, self.text, rect.right() - 40.0 - x);
@@ -228,7 +229,7 @@ fn option_row(ui: &mut Ui, selected: bool, emoji: Option<&str>, text: WidgetText
         let fill = if selected {
             t.controls.active
         } else if resp.hovered() {
-            t.bg_selected
+            t.bg_hover
         } else {
             Color32::TRANSPARENT
         };

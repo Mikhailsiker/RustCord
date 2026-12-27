@@ -88,6 +88,11 @@ enum Kind {
     Video,
 }
 
+/// A picture file CompressToFit takes, by its name.
+fn still_picture(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|e| ["png", "jpg", "jpeg", "webp"].iter().any(|still| e.eq_ignore_ascii_case(still)))
+}
+
 fn kind(u: &PendingUpload) -> Option<Kind> {
     match &u.data {
         UploadData::Memory(b) if u.is_image => matches!(
@@ -95,6 +100,7 @@ fn kind(u: &PendingUpload) -> Option<Kind> {
             Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP)
         )
         .then_some(Kind::Picture),
+        UploadData::Disk(path) if u.is_image => still_picture(path).then_some(Kind::Picture),
         #[cfg(windows)]
         UploadData::Disk(path) => {
             let ext = path
@@ -357,7 +363,7 @@ impl RustCord {
             return;
         };
         log::info!("CompressToFit: {} bytes → {} bytes", u.size, out.size);
-        self.ctx.forget_image(&u.uri);
+        crate::net_images::detach_picture(&self.ctx, &u.uri);
         u.data = out.data;
         u.size = out.size;
         // (A new URI, so the preview shows the new picture.)
@@ -400,6 +406,7 @@ impl Options {
 fn compress(data: UploadData, cap: u64, progress: Arc<AtomicU8>, options: Options) -> Option<Output> {
     match data {
         UploadData::Memory(bytes) => picture(&bytes, cap, &progress, options.quality),
+        UploadData::Disk(path) if still_picture(&path) => picture(&std::fs::read(path).ok()?, cap, &progress, options.quality),
         #[cfg(windows)]
         UploadData::Disk(path) => video::transcode(&path, cap, progress, options),
         _ => None,
@@ -613,6 +620,8 @@ mod tests {
         let gif: Arc<[u8]> = Arc::from(&b"GIF89a\x01\x00\x01\x00"[..]);
         assert_eq!(kind(&upload(UploadData::Memory(gif), true)), None);
         assert_eq!(kind(&upload(UploadData::Disk("a.zip".into()), false)), None);
+        assert_eq!(kind(&upload(UploadData::Disk("a.JPG".into()), true)), Some(Kind::Picture));
+        assert_eq!(kind(&upload(UploadData::Disk("a.bmp".into()), true)), None);
         #[cfg(windows)]
         assert_eq!(
             kind(&upload(UploadData::Disk("C:/clips/Clip.MP4".into()), false)),

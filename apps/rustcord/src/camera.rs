@@ -289,7 +289,7 @@ impl RustCord {
         let t = self.theme.clone();
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut turn_on = false;
-        close |= crate::style::backdrop(ctx, "camera_confirm_bg", Order::Foreground, 170).clicked();
+        close |= crate::style::backdrop(ctx, "camera_confirm_bg", Order::Foreground, crate::style::scrim(ctx)).clicked();
         let picture = self.camera_test_texture(ctx);
         let error = self.camera.test_error.clone();
         egui::Area::new(egui::Id::new("camera_confirm")).order(Order::Foreground).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {

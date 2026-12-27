@@ -480,6 +480,9 @@ pub struct InviteGuild {
     pub splash: Option<String>,
     pub description: Option<String>,
     pub features: Vec<String>,
+    /// Its boosts, when the invite says.
+    pub boosts: Option<u32>,
+    pub tier: Option<u8>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -513,6 +516,8 @@ impl Invite {
                 splash: text_of(&g["splash"]),
                 description: text_of(&g["description"]),
                 features: g["features"].as_array().map(|a| a.iter().filter_map(|f| f.as_str().map(String::from)).collect()).unwrap_or_default(),
+                boosts: g["premium_subscription_count"].as_u64().map(|n| n as u32),
+                tier: g["premium_tier"].as_u64().map(|n| n as u8),
             })
         });
         let channel = v.get("channel").filter(|c| c.is_object()).and_then(|c| {
@@ -597,6 +602,9 @@ fn profile_of(p: &Value) -> Option<GuildProfile> {
         custom_banner_hash: text_of(&p["custom_banner_hash"]),
         traits: traits.into_iter().map(|(_, t)| t).collect(),
         game_application_ids: p["game_application_ids"].as_array().into_iter().flatten().filter_map(id_of).take(20).collect(),
+        features: p["features"].as_array().map(|a| a.iter().filter_map(|f| f.as_str().map(String::from)).collect()).unwrap_or_default(),
+        premium_subscription_count: p["premium_subscription_count"].as_u64().map(|n| n as u32),
+        premium_tier: p["premium_tier"].as_u64().map(|n| n as u8),
     })
 }
 

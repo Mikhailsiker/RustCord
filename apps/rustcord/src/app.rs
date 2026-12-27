@@ -2241,6 +2241,7 @@ impl RustCord {
         for (session, e) in events {
             if session.is_none_or(|s| s == self.session) {
                 self.handle_event(e);
+                self.settle_users();
             }
         }
         self.store.version = version;
@@ -2310,18 +2311,7 @@ impl RustCord {
                 self.login_ended("http: Discord refused the session's login");
             }
             Event::CachedMessages { channel, list } => {
-                let mut applied = false;
-                if let Some(list) = list {
-                    if let Some(cm) = self.store.messages.get_mut(&channel) {
-                        if !cm.loaded && cm.list.is_empty() {
-                            cm.list = list;
-                            cm.loaded = true;
-                            cm.from_cache = true;
-                            cm.has_more = true;
-                            applied = true;
-                        }
-                    }
-                }
+                let applied = list.is_some_and(|list| self.store.load_cached_messages(channel, list));
                 if applied && self.scans_here(channel) {
                     self.ask_loaded_scans(channel);
                 }
@@ -2456,7 +2446,10 @@ impl RustCord {
                     self.toast(crate::i18n::trf("Couldn't download the file: {e}", &[("e", &e)]), true);
                 }
             },
-            Event::Pins { channel, before, result } => {
+            Event::Pins { channel, before, mut result } => {
+                if let Ok(page) = &mut result {
+                    self.store.learn_fetched_messages(&mut page.messages);
+                }
                 if let Some(p) = self.pins.as_mut().filter(|p| p.0 == channel) {
                     match (before, result) {
                         // A first page (again, after a pin changed): the list starts over.
@@ -2505,7 +2498,10 @@ impl RustCord {
                 self.toast(crate::i18n::trf("Couldn't update reaction: {e}", &[("e", &error)]), true);
             }
             Event::MessageChanged { channel, msg, deleted, error } => self.message_changed(channel, msg, deleted, error),
-            Event::Search { query, filters, result } => {
+            Event::Search { query, filters, mut result } => {
+                if let Ok((_, list)) = &mut result {
+                    self.store.learn_fetched_messages(list);
+                }
                 // Only the page and order asked last.
                 if self.search.as_ref().is_some_and(|s| s.0 == query) && self.search_sent.as_ref().is_none_or(|s| s.filters == filters) {
                     if let (Some(sent), Ok((total, _))) = (self.search_sent.as_mut(), &result) {
@@ -2571,10 +2567,19 @@ impl RustCord {
                     self.toast(crate::i18n::trf("Couldn't send the invite: {e}", &[("e", &e)]), true);
                 }
             }
-            Event::GuildProfile { guild, result } => {
+            Event::GuildProfile { guild, mut result } => {
+                // (Asked for before a rename, it can arrive after it.)
+                if let Ok(card) = &mut result {
+                    refresh_guild_profile(&self.store, card);
+                }
                 self.guild_profiles.insert(guild, result);
             }
-            Event::Mentions { before, result } => self.mentions_loaded(before, result),
+            Event::Mentions { before, mut result } => {
+                if let Ok(list) = &mut result {
+                    self.store.learn_fetched_messages(list);
+                }
+                self.mentions_loaded(before, result);
+            }
             Event::Gifs { query, result } => {
                 if let (None, Ok(list)) = (&query, &result) {
                     // Keep trending for the next time its page opens. (Nothing is
@@ -2730,6 +2735,16 @@ impl RustCord {
                         self.store.members.remove(&(g, user));
                     }
                 }
+                if let Ok(p) = &mut result {
+                    // Chat, lists and DMs take the name and picture it brings,
+                    // unless a live change since is newer: then it takes those.
+                    self.store.learn_fetched_user(&p.user);
+                    if self.store.known_is_newer(user) {
+                        if let Some(known) = self.store.known_user(user) {
+                            crate::store::sync_user_identity(&mut p.user, known);
+                        }
+                    }
+                }
                 if self.profiles.insert((user, guild), result).is_none() {
                     self.profile_order.push_back((user, guild));
                 }
@@ -2843,6 +2858,50 @@ impl RustCord {
         }
     }
 
+    /// After an event that changed what someone is called or looks like:
+    /// every copy of them follows at once, the store's and the app's own
+    /// (profiles, and messages shown outside their channel).
+    fn settle_users(&mut self) {
+        let changed = self.store.settle_users();
+        if changed.is_empty() {
+            return;
+        }
+        sync_profiles_for_users(&self.store, &changed, &mut self.profiles, &mut self.profile, &mut self.full_profile);
+        self.thread_roster_users_changed(&changed);
+        let store = &self.store;
+        let mut refresh = |m: &mut Message| store.refresh_copy(m, &changed);
+        if let Some((_, _, Some(Ok(list)))) = &mut self.pins {
+            list.iter_mut().for_each(&mut refresh);
+        }
+        if let Some((_, Some(Ok((_, list))))) = &mut self.search {
+            list.iter_mut().for_each(&mut refresh);
+        }
+        if let Some(Some(Ok(list))) = self.inbox.as_mut().map(|i| &mut i.mentions) {
+            list.iter_mut().for_each(&mut refresh);
+        }
+        self.request_previews.values_mut().for_each(&mut refresh);
+        // The open forum's cards.
+        if let Some(forum) = self.current_channel {
+            for post in store.channels.values().filter(|c| c.parent_id == Some(forum)) {
+                if let Some(m) = self.forum.first_message_mut(post.id) {
+                    refresh(m);
+                }
+            }
+        }
+        let saved: Vec<(Id, Id)> = self.saved.bookmarks().into_iter().chain(self.saved.reminders()).map(|s| (s.channel_id, s.message_id)).collect();
+        for (channel, id) in saved {
+            if let Some(m) = self.saved.message_mut(channel, id) {
+                refresh(m);
+            }
+        }
+        // (UserHistory hears of a change whichever event brought it.)
+        if let (Some(me), Some(history)) = (self.store.me_id(), self.rencord.plugin_mut::<rencord::plugins::user_history::UserHistory>("UserHistory")) {
+            for user in changed.iter().filter(|id| history.contacts.contains(id)).filter_map(|id| self.store.users.get(id)).collect::<Vec<_>>() {
+                history.observe(me, user);
+            }
+        }
+    }
+
     fn handle_dispatch(&mut self, name: &str, d: Value) {
         match name {
             "PRESENCE_UPDATE" | "GUILD_MEMBER_UPDATE" | "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => self.history_event(&d["user"]),
@@ -2873,6 +2932,10 @@ impl RustCord {
                 self.api(crate::saved::ALL_TAG, reqwest::Method::GET, "/users/@me/saved-messages?bookmark_ids=true", None);
                 log::info!("gateway: READY received ({} ms after start), loading account data", crate::diagnostics::ms_since_start());
                 self.store.load_ready(&d);
+                // (Servers renamed while disconnected.)
+                for card in self.guild_profiles.values_mut().flatten() {
+                    refresh_guild_profile(&self.store, card);
+                }
                 // (Your age decides the content filters' defaults.)
                 self.sensitive_masks.set(None);
                 self.scans.clear();
@@ -2927,7 +2990,14 @@ impl RustCord {
                 self.trim_once_settled(300);
                 self.trim_once_settled(1500);
             }
-            "GUILD_UPDATE" => self.store.guild_update(&d),
+            "GUILD_UPDATE" => {
+                self.store.guild_update(&d);
+                if let Some(id) = Id::from_value(&d["id"]) {
+                    if let Some(Ok(card)) = self.guild_profiles.get_mut(&id) {
+                        refresh_guild_profile(&self.store, card);
+                    }
+                }
+            }
             "GUILD_EMOJIS_UPDATE" => self.store.guild_emojis_update(&d),
             "GUILD_STICKERS_UPDATE" => self.store.guild_stickers_update(&d),
             // A command or button you used got no answer in time.
@@ -3111,13 +3181,8 @@ impl RustCord {
                 }
             }
             "GUILD_MEMBERS_CHUNK" => {
-                if let Some(g) = Id::from_value(&d["guild_id"]) {
-                    for m in d["members"].as_array().into_iter().flatten() {
-                        self.store.remember_member(g, m);
-                        if let Ok(u) = discord::model::User::deserialize(&m["user"]) {
-                            self.store.users.entry(u.id).or_insert(u);
-                        }
-                    }
+                if let (Some(g), Some(members)) = (Id::from_value(&d["guild_id"]), d["members"].as_array()) {
+                    self.store.member_chunk(g, members);
                 }
             }
             "TYPING_START" => self.store.typing_start(&d),
@@ -3145,7 +3210,9 @@ impl RustCord {
                     m["user"] = d["author"].clone();
                     self.store.remember_member(g, &m);
                 }
+                self.store.learn_message(&d, !d["webhook_id"].is_null());
                 let Ok(mut msg) = Message::deserialize(&d) else { return };
+                self.store.reconcile_message(&mut msg);
                 self.store.learn_games(&msg.mention_games);
                 self.rencord.message_create(&mut msg);
                 // A post's first message, for its card in the open forum.
@@ -3296,8 +3363,8 @@ impl RustCord {
                     for vs in g["voice_states"].as_array().into_iter().flatten() {
                         self.store.voice_state_in(Some(gid), vs);
                     }
-                    for m in members.and_then(|m| m.get(i)).and_then(Value::as_array).into_iter().flatten() {
-                        self.store.remember_member(gid, m);
+                    if let Some(list) = members.and_then(|m| m.get(i)).and_then(Value::as_array) {
+                        self.store.member_chunk(gid, list);
                     }
                 }
                 // DMs a client that kept its own list is only now told about.
@@ -3345,6 +3412,8 @@ impl RustCord {
             "AUTH_SESSION_CHANGE" => self.auth_session = d["auth_session_id_hash"].as_str().map(String::from),
             "MESSAGE_UPDATE" => {
                 let (Some(channel), Some(id)) = (Id::from_value(&d["channel_id"]), Id::from_value(&d["id"])) else { return };
+                let webhook = !d["webhook_id"].is_null() || self.store.message(channel, id).is_some_and(|m| m.webhook_id.is_some());
+                self.store.learn_message(&d, webhook);
                 self.saved.message_updated(channel, id, &d);
                 // (The copies forum cards, pins, search and the inbox show.)
                 self.other_copies_mut(channel, id, |m| m.apply_partial(&d));
@@ -3354,6 +3423,7 @@ impl RustCord {
                 };
                 let mut new = old.clone();
                 new.apply_partial(&d);
+                self.store.reconcile_message(&mut new);
                 // (An edit of yours RustCord already showed was logged then:
                 // Discord's copy of it only settles the text.)
                 if !self.unconfirmed.iter().any(|(m, deleted, _)| *m == id && !deleted) {
@@ -3569,7 +3639,7 @@ impl RustCord {
         if self.drafts.remove(&id).is_some() {
             self.nav_dirty.set(Some(Instant::now()));
         }
-        self.uploads.remove(&id);
+        self.drop_uploads(id);
         self.unread_marker.remove(&id);
         self.calls.remove(&id);
         self.dismissed_calls.remove(&id);
@@ -4910,7 +4980,7 @@ impl RustCord {
         }
         self.notify_plugin_failure();
         if from_box {
-            self.uploads.remove(&channel);
+            self.drop_uploads(channel);
         }
         // (Discord refuses text on a voice message, whatever a plugin added.)
         if out.voice.is_some() {
@@ -5204,8 +5274,10 @@ impl RustCord {
     /// or on an error the message as it was before, and a toast.
     fn message_changed(&mut self, channel: Id, msg: Id, deleted: bool, error: Option<String>) {
         let Some(i) = self.unconfirmed.iter().position(|(m, d, _)| *m == msg && *d == deleted) else { return };
-        let (_, _, before) = self.unconfirmed.remove(i);
+        let (_, _, mut before) = self.unconfirmed.remove(i);
         let Some(error) = error else { return };
+        // (Its people may have changed their names since.)
+        self.store.reconcile_message(&mut before);
         if let Some(slot) = self.store.message_mut(channel, msg) {
             *slot = before;
         } else if deleted {
@@ -6829,6 +6901,9 @@ impl eframe::App for RustCord {
             if pressed.has(Toggle::StreamerMode) {
                 self.set_streamer_mode(!self.prefs.streaming());
             }
+            if pressed.has(Toggle::StreamAudio) {
+                self.toggle_own_stream_audio(false);
+            }
         }
         // Discord's PTT Activate / PTT Deactivate, while you're in a call and
         // not muted (as its useSound does).
@@ -7119,6 +7194,52 @@ impl eframe::App for RustCord {
     }
 }
 
+/// Refresh cached profiles and open profile cards for the sorted `changed`
+/// user IDs without touching bio, banner or other profile-only fields.
+fn sync_profiles_for_users(
+    store: &Store,
+    changed: &[Id],
+    profiles: &mut HashMap<(Id, Option<Id>), Result<discord::model::UserProfile, String>>,
+    popout: &mut Option<crate::features::ProfilePopout>,
+    full: &mut Option<crate::features::FullProfile>,
+) {
+    let find = |id: Id| {
+        changed
+            .binary_search(&id)
+            .ok()
+            .and_then(|_| store.known_user(id))
+    };
+    for ((uid, _), entry) in profiles.iter_mut() {
+        let Ok(p) = entry else { continue };
+        if let Some(fresh) = find(*uid) {
+            crate::store::sync_user_identity(&mut p.user, fresh);
+        }
+        for friend in &mut p.mutual_friends {
+            if let Some(fresh) = find(friend.id) {
+                crate::store::sync_user_identity(friend, fresh);
+            }
+        }
+    }
+    if let Some(popout) = popout.as_mut() {
+        if let Some(fresh) = find(popout.user.id) {
+            crate::store::sync_user_identity(&mut popout.user, fresh);
+        }
+    }
+    if let Some(full) = full.as_mut() {
+        if let Some(fresh) = find(full.user.id) {
+            crate::store::sync_user_identity(&mut full.user, fresh);
+        }
+    }
+}
+
+/// Give a server's card the name and icon the server has now. (Only for
+/// servers you're in: the gateway says nothing of the others.)
+fn refresh_guild_profile(store: &Store, card: &mut discord::model::GuildProfile) {
+    let Some(gs) = store.guilds.get(&card.id).filter(|gs| !gs.guild.name.is_empty()) else { return };
+    card.name.clone_from(&gs.guild.name);
+    card.icon_hash.clone_from(&gs.guild.icon);
+}
+
 /// A Unicode reaction as Discord spells it: the picker's thumbs up (with
 /// U+FE0F) is an Unknown Emoji to its reactions endpoint (#278).
 pub(crate) fn as_discord_spells(mut emoji: ReactionEmoji) -> ReactionEmoji {
@@ -7191,5 +7312,82 @@ mod ready_nav_tests {
         assert_eq!(saved, None);
         store.channels.clear();
         assert_eq!(ready_place(&store, &mut saved, dm, false), home);
+    }
+
+    #[test]
+    fn cached_profiles_refresh_every_variant_without_losing_profile_fields() {
+        let mut store = Store::default();
+        store.users.insert(
+            Id(2),
+            discord::model::User { id: Id(2), username: "old".into(), avatar: Some("a1".into()), ..Default::default() },
+        );
+        let mk_profile = || discord::model::UserProfile {
+            user: discord::model::User {
+                id: Id(2),
+                username: "old".into(),
+                avatar: Some("a1".into()),
+                bio: Some("about me".into()),
+                banner: Some("ban1".into()),
+                accent_color: Some(0x112233),
+                bot: true,
+                ..Default::default()
+            },
+            user_profile: Some(discord::model::ProfileMeta { bio: Some("meta bio".into()), banner: Some("ban2".into()), ..Default::default() }),
+            ..Default::default()
+        };
+        let mut profiles = HashMap::new();
+        profiles.insert((Id(2), None), Ok(mk_profile()));
+        profiles.insert((Id(2), Some(Id(500))), Ok(mk_profile()));
+        let mut popout = Some(crate::features::ProfilePopout {
+            user: discord::model::User { id: Id(2), username: "old".into(), avatar: Some("a1".into()), ..Default::default() },
+            guild: Some(Id(500)),
+            pos: Pos2::ZERO,
+            opened_frame: 0,
+            dm_draft: String::new(),
+        });
+        let mut full = Some(crate::features::FullProfile {
+            user: discord::model::User { id: Id(2), username: "old".into(), avatar: Some("a1".into()), ..Default::default() },
+            guild: None,
+            tab: 0,
+            opened_frame: 0,
+        });
+
+        assert!(store.merge_user_value(&serde_json::json!({ "id": "2", "username": "new", "global_name": "New", "avatar": null })));
+        let changed = store.settle_users();
+        sync_profiles_for_users(&store, &changed, &mut profiles, &mut popout, &mut full);
+
+        for key in [(Id(2), None), (Id(2), Some(Id(500)))] {
+            let p = profiles[&key].as_ref().unwrap();
+            assert_eq!(p.user.username, "new");
+            assert_eq!(p.user.global_name.as_deref(), Some("New"));
+            assert_eq!(p.user.avatar, None);
+            assert_eq!(p.user.bio.as_deref(), Some("about me"));
+            assert_eq!(p.user.banner.as_deref(), Some("ban1"));
+            assert_eq!(p.user.accent_color, Some(0x112233));
+            assert!(p.user.bot);
+            assert_eq!(p.user_profile.as_ref().and_then(|m| m.bio.as_deref()), Some("meta bio"));
+        }
+        assert_eq!(popout.as_ref().unwrap().user.username, "new");
+        assert_eq!(popout.as_ref().unwrap().user.avatar, None);
+        assert_eq!(full.as_ref().unwrap().user.username, "new");
+        assert_eq!(full.as_ref().unwrap().user.global_name.as_deref(), Some("New"));
+    }
+
+    #[test]
+    fn a_server_card_takes_the_servers_name_and_icon() {
+        let mut store = Store::default();
+        store.upsert_guild(&serde_json::json!({ "id": "500", "name": "Old Server", "icon": "ic1" }));
+        store.guild_update(&serde_json::json!({ "id": "500", "name": "New Server" }));
+        // Fetched before the rename, arriving after it.
+        let mut card = discord::model::GuildProfile { id: Id(500), name: "Old Server".into(), icon_hash: Some("ic1".into()), description: "keep".into(), ..Default::default() };
+        refresh_guild_profile(&store, &mut card);
+        assert_eq!((card.name.as_str(), card.icon_hash.as_deref(), card.description.as_str()), ("New Server", Some("ic1"), "keep"));
+        store.guild_update(&serde_json::json!({ "id": "500", "icon": null }));
+        refresh_guild_profile(&store, &mut card);
+        assert_eq!(card.icon_hash, None);
+        // A server you're not in keeps what was fetched.
+        let mut other = discord::model::GuildProfile { id: Id(501), name: "Elsewhere".into(), ..Default::default() };
+        refresh_guild_profile(&store, &mut other);
+        assert_eq!(other.name, "Elsewhere");
     }
 }

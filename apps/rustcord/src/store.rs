@@ -248,11 +248,240 @@ fn parse_list_item(v: &Value) -> Option<ListItem> {
     })
 }
 
-/// A member list row's member, as the shared member cache keeps them.
-fn list_member(item: &Option<ListItem>) -> Option<(Id, MemberInfo)> {
-    match item {
-        Some(ListItem::Member { user, nick, roles, styles, .. }) => Some((user.id, MemberInfo { nick: nick.clone(), roles: roles.clone(), styles: styles.clone() })),
-        _ => None,
+/// Collect a member list row's member, presence and raw user object from an
+/// incoming op so untouched rows never overwrite newer state.
+fn collect_list_member<'a>(
+    raw: &'a Value,
+    item: &Option<ListItem>,
+    members: &mut Vec<(Id, MemberInfo)>,
+    presences: &mut Vec<(Id, Presence)>,
+    users: &mut Vec<&'a Value>,
+) {
+    if let Some(ListItem::Member { user, nick, roles, styles, presence, .. }) = item {
+        members.push((user.id, MemberInfo { nick: nick.clone(), roles: roles.clone(), styles: styles.clone() }));
+        presences.push((user.id, presence.clone()));
+        if let Some(raw_user) = raw.get("member").and_then(|m| m.get("user")) {
+            users.push(raw_user);
+        }
+    }
+}
+
+fn same_primary_guild(a: Option<&discord::model::PrimaryGuild>, b: Option<&discord::model::PrimaryGuild>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.identity_guild_id == b.identity_guild_id
+                && a.identity_enabled == b.identity_enabled
+                && a.tag == b.tag
+                && a.badge == b.badge
+        }
+        _ => false,
+    }
+}
+
+fn same_avatar_decoration(a: Option<&discord::model::AvatarDecoration>, b: Option<&discord::model::AvatarDecoration>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.asset == b.asset && a.sku_id == b.sku_id,
+        _ => false,
+    }
+}
+
+/// Whether any shown identity field differs between two copies of a user.
+fn user_identity_changed(a: &User, b: &User) -> bool {
+    a.username != b.username
+        || a.global_name != b.global_name
+        || a.avatar != b.avatar
+        || !same_avatar_decoration(a.avatar_decoration_data.as_ref(), b.avatar_decoration_data.as_ref())
+        || !same_primary_guild(a.primary_guild.as_deref(), b.primary_guild.as_deref())
+        || !same_primary_guild(a.clan.as_deref(), b.clan.as_deref())
+        || a.display_name_styles != b.display_name_styles
+        || nameplate(a) != nameplate(b)
+}
+
+fn nameplate(u: &User) -> Option<&str> {
+    u.collectibles.as_ref()?.nameplate.as_ref().map(|n| n.asset.as_str())
+}
+
+/// Merge a partial JSON user object onto `u`: missing keys stay as they were
+/// and explicit `null` clears nullable fields.
+fn apply_user_json(u: &mut User, obj: &serde_json::Map<String, Value>) {
+    if let Some(s) = obj.get("username").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        u.username = s.to_string();
+    }
+    if let Some(v) = obj.get("global_name") {
+        if v.is_null() {
+            u.global_name = None;
+        } else if let Some(s) = v.as_str() {
+            u.global_name = Some(s.to_string());
+        }
+    }
+    if let Some(v) = obj.get("discriminator") {
+        if v.is_null() {
+            u.discriminator = None;
+        } else if let Some(s) = v.as_str() {
+            u.discriminator = Some(s.to_string());
+        }
+    }
+    if let Some(v) = obj.get("avatar") {
+        if v.is_null() {
+            u.avatar = None;
+        } else if let Some(s) = v.as_str() {
+            u.avatar = Some(s.to_string());
+        }
+    }
+    if let Some(b) = obj.get("bot").and_then(Value::as_bool) {
+        u.bot = b;
+    }
+    if let Some(b) = obj.get("system").and_then(Value::as_bool) {
+        u.system = b;
+    }
+    if let Some(n) = obj.get("public_flags").and_then(Value::as_u64) {
+        u.public_flags = n;
+    }
+    if let Some(v) = obj.get("primary_guild") {
+        if v.is_null() {
+            u.primary_guild = None;
+        } else if let Ok(pg) = discord::model::PrimaryGuild::deserialize(v) {
+            u.primary_guild = Some(Box::new(pg));
+        }
+        // `clan` is the older alias for `primary_guild`: clear it when a newer
+        // payload updates `primary_guild` without repeating `clan`.
+        if !obj.contains_key("clan") {
+            u.clan = None;
+        }
+    }
+    if let Some(v) = obj.get("clan") {
+        if v.is_null() {
+            u.clan = None;
+        } else if let Ok(pg) = discord::model::PrimaryGuild::deserialize(v) {
+            u.clan = Some(Box::new(pg));
+        }
+    }
+    if let Some(v) = obj.get("avatar_decoration_data") {
+        if v.is_null() {
+            u.avatar_decoration_data = None;
+        } else if let Ok(deco) = discord::model::AvatarDecoration::deserialize(v) {
+            u.avatar_decoration_data = Some(deco);
+        }
+    }
+    if let Some(v) = obj.get("display_name_styles") {
+        if v.is_null() {
+            u.display_name_styles = None;
+        } else if let Ok(style) = DisplayNameStyle::deserialize(v) {
+            u.display_name_styles = Some(style);
+        }
+    }
+    if let Some(v) = obj.get("collectibles") {
+        if v.is_null() {
+            u.collectibles = None;
+        } else if let Ok(c) = discord::model::Collectibles::deserialize(v) {
+            u.collectibles = Some(Box::new(c));
+        }
+    }
+    if let Some(v) = obj.get("premium_type") {
+        if v.is_null() {
+            u.premium_type = None;
+        } else if let Some(n) = v.as_u64() {
+            u.premium_type = Some(n as u8);
+        }
+    }
+    if let Some(v) = obj.get("banner") {
+        if v.is_null() {
+            u.banner = None;
+        } else if let Some(s) = v.as_str() {
+            u.banner = Some(s.to_string());
+        }
+    }
+    if let Some(v) = obj.get("accent_color") {
+        if v.is_null() {
+            u.accent_color = None;
+        } else if let Some(n) = v.as_u64() {
+            u.accent_color = Some(n as u32);
+        }
+    }
+    if let Some(v) = obj.get("bio") {
+        if v.is_null() {
+            u.bio = None;
+        } else if let Some(s) = v.as_str() {
+            u.bio = Some(s.to_string());
+        }
+    }
+}
+
+/// Copy mutable identity fields from `src` onto `dst`, preserving profile-only
+/// fields (`bio`, `banner`, `accent_color`, `premium_type`) and `bot`/`system`.
+pub fn sync_user_identity(dst: &mut User, src: &User) {
+    if !src.username.is_empty() {
+        dst.username = src.username.clone();
+    }
+    dst.global_name = src.global_name.clone();
+    if src.discriminator.is_some() {
+        dst.discriminator = src.discriminator.clone();
+    }
+    dst.avatar = src.avatar.clone();
+    dst.avatar_decoration_data = src.avatar_decoration_data.clone();
+    dst.primary_guild = src.primary_guild.clone();
+    dst.clan = src.clan.clone();
+    dst.display_name_styles = src.display_name_styles.clone();
+    dst.collectibles = src.collectibles.clone();
+}
+
+/// How long a live change to someone outranks what a request brings: a page
+/// or profile asked for just before the change can arrive after it, and
+/// nothing in it says how old it is.
+const LIVE_WINS: Duration = Duration::from_secs(30);
+
+/// Refresh user copies inside a message with what `known` finds for them.
+/// Webhook authors (which are per message) and plugin-made messages are left alone.
+fn refresh_message<'a>(m: &mut Message, known: &impl Fn(Id) -> Option<&'a User>) {
+    if m.meta.fake {
+        return;
+    }
+    if m.webhook_id.is_none() {
+        if let Some(u) = known(m.author.id) {
+            sync_user_identity(&mut m.author, u);
+        }
+    }
+    let invoker = m.interaction_metadata.as_deref_mut().and_then(|im| im.user.as_mut());
+    for copy in m.mentions.iter_mut().chain(invoker) {
+        if let Some(u) = known(copy.id) {
+            sync_user_identity(copy, u);
+        }
+    }
+    if let Some(original) = m.referenced_message.as_deref_mut() {
+        refresh_message(original, known);
+    }
+}
+
+/// The people a message carries, those of the message it answers first (its
+/// own are the ones to go by). Never webhooks: their name and picture are
+/// that message's alone.
+fn message_users<'a>(m: &'a Message, out: &mut Vec<&'a User>) {
+    if m.meta.fake {
+        return;
+    }
+    if let Some(original) = m.referenced_message.as_deref() {
+        message_users(original, out);
+    }
+    out.extend(&m.mentions);
+    out.extend(m.interaction_metadata.as_deref().and_then(|im| im.user.as_ref()));
+    // (A thread's empty first message stands for the one it points at.)
+    if m.webhook_id.is_none() && !(m.kind == Message::THREAD_STARTER && m.referenced_message.is_some()) {
+        out.push(&m.author);
+    }
+}
+
+/// [`message_users`], of a message as the gateway sends it.
+fn raw_message_users<'a>(v: &'a Value, webhook: bool, out: &mut Vec<&'a Value>) {
+    let original = &v["referenced_message"];
+    if original.is_object() {
+        raw_message_users(original, !original["webhook_id"].is_null(), out);
+    }
+    out.extend(v["mentions"].as_array().into_iter().flatten());
+    out.push(&v["interaction_metadata"]["user"]);
+    if !webhook && !(v["type"].as_u64() == Some(u64::from(Message::THREAD_STARTER)) && original.is_object()) {
+        out.push(&v["author"]);
     }
 }
 
@@ -432,6 +661,11 @@ pub struct Store {
     /// Servers Discord says are down for now (their channels aren't known).
     pub unavailable_guilds: HashSet<Id>,
     pub users: BoxMap<Id, User>,
+    /// Users whose shown identity changed and whose copies elsewhere aren't
+    /// brought up to date yet (see [`Self::settle_users`]).
+    changed_users: Vec<Id>,
+    /// When a live event last changed someone (see [`LIVE_WINS`]).
+    live_changes: HashMap<Id, Instant>,
     pub typing: HashMap<Id, Vec<Typist>>,
     pub read_states: HashMap<Id, ReadState>,
     pub muted_guilds: HashSet<Id>,
@@ -879,6 +1113,239 @@ impl Store {
         self.me.as_ref().map(|u| u.id)
     }
 
+    /// What is known of someone. Of you, that is `me`: it alone follows your
+    /// own changes before Discord confirms them.
+    pub fn known_user(&self, id: Id) -> Option<&User> {
+        self.me.as_ref().filter(|m| m.id == id).or_else(|| self.users.get(&id))
+    }
+
+    /// Take a user from a live event. Fields it leaves out stay as they were,
+    /// `null` clears them, and one without a username never replaces a known
+    /// user nor adds an unknown one. True if what is shown of someone known
+    /// changed; [`Self::settle_users`] then updates the copies. (Yours come
+    /// from USER_UPDATE and READY only, so nothing older undoes your changes.)
+    pub fn merge_user_value(&mut self, v: &Value) -> bool {
+        let Some(obj) = v.as_object() else { return false };
+        // (Most presences carry nothing but the ID.)
+        if obj.len() < 2 {
+            return false;
+        }
+        let Some(id) = Id::from_value(&v["id"]).filter(|id| id.0 != 0 && Some(*id) != self.me_id()) else { return false };
+        let name = obj.get("username");
+        if name.is_some_and(|n| n.as_str().is_none_or(str::is_empty)) {
+            return false;
+        }
+        let Some(known) = self.users.get_mut(&id) else {
+            // (Everyone shown somewhere is in `users`, so nobody new has copies.)
+            if name.is_some() {
+                if let Ok(user) = User::deserialize(v) {
+                    self.users.insert(id, user);
+                }
+            }
+            return false;
+        };
+        let before = known.clone();
+        apply_user_json(known, obj);
+        let changed = user_identity_changed(&before, known);
+        if changed {
+            self.live_changes.retain(|_, at| at.elapsed() < LIVE_WINS);
+            self.live_changes.insert(id, Instant::now());
+            self.changed_users.push(id);
+        }
+        changed
+    }
+
+    /// Whether what a request brings of someone may be older than what is
+    /// known of them.
+    pub fn known_is_newer(&self, id: Id) -> bool {
+        self.me_id() == Some(id) || self.live_changes.get(&id).is_some_and(|at| at.elapsed() < LIVE_WINS)
+    }
+
+    /// [`Self::merge_user_value`], for an answer of Discord's rather than an event.
+    pub fn learn_fetched_value(&mut self, v: &Value) {
+        if Id::from_value(&v["id"]).is_some_and(|id| !self.known_is_newer(id)) {
+            // (No live change: the next answer counts just as much.)
+            if self.merge_user_value(v) {
+                if let Some(id) = Id::from_value(&v["id"]) {
+                    self.live_changes.remove(&id);
+                }
+            }
+        }
+    }
+
+    /// Take a user from an answer of Discord's. It says nothing of fields that
+    /// were missing, so a tag, decoration, name style or nameplate it lacks
+    /// stays (events do say when one is taken off).
+    pub fn learn_fetched_user(&mut self, incoming: &User) {
+        let id = incoming.id;
+        if id.0 == 0 || incoming.username.is_empty() || self.known_is_newer(id) {
+            return;
+        }
+        let Some(known) = self.users.get_mut(&id) else {
+            self.users.insert(id, incoming.clone());
+            return;
+        };
+        let before = known.clone();
+        known.username.clone_from(&incoming.username);
+        known.global_name.clone_from(&incoming.global_name);
+        known.avatar.clone_from(&incoming.avatar);
+        if incoming.discriminator.is_some() {
+            known.discriminator.clone_from(&incoming.discriminator);
+        }
+        if incoming.avatar_decoration_data.is_some() {
+            known.avatar_decoration_data.clone_from(&incoming.avatar_decoration_data);
+        }
+        if incoming.primary_guild.is_some() || incoming.clan.is_some() {
+            known.primary_guild.clone_from(&incoming.primary_guild);
+            known.clan.clone_from(&incoming.clan);
+        }
+        if incoming.display_name_styles.is_some() {
+            known.display_name_styles.clone_from(&incoming.display_name_styles);
+        }
+        if incoming.collectibles.is_some() {
+            known.collectibles.clone_from(&incoming.collectibles);
+        }
+        known.bot |= incoming.bot;
+        known.system |= incoming.system;
+        if incoming.public_flags != 0 {
+            known.public_flags = incoming.public_flags;
+        }
+        if user_identity_changed(&before, known) {
+            self.changed_users.push(id);
+        }
+    }
+
+    /// Learn the people in messages Discord answered with (a page, pins, a
+    /// search), then give the messages what is known: a live change since
+    /// they were asked for is newer. (They come newest first, so going from
+    /// the end leaves the last word to the newest.)
+    pub fn learn_fetched_messages(&mut self, msgs: &mut [Message]) {
+        let mut users = Vec::new();
+        for m in msgs.iter().rev() {
+            message_users(m, &mut users);
+        }
+        for u in users {
+            self.learn_fetched_user(u);
+        }
+        for m in msgs {
+            self.reconcile_message(m);
+        }
+    }
+
+    /// The people in a MESSAGE_CREATE or MESSAGE_UPDATE. In a channel that
+    /// isn't loaded only those already known are taken: on a big account
+    /// that's most traffic, and the rest would fill `users` with strangers.
+    pub fn learn_message(&mut self, v: &Value, webhook: bool) {
+        let loaded = Id::from_value(&v["channel_id"]).and_then(|c| self.messages.get(&c)).is_some_and(|cm| cm.loaded);
+        let mut users = Vec::new();
+        raw_message_users(v, webhook, &mut users);
+        for u in users {
+            if loaded || Id::from_value(&u["id"]).is_some_and(|id| self.users.contains_key(&id)) {
+                self.merge_user_value(u);
+            }
+        }
+    }
+
+    /// Remember a chunk of server members.
+    pub fn member_chunk(&mut self, guild: Id, members: &[Value]) {
+        for m in members {
+            self.remember_member(guild, m);
+            self.merge_user_value(&m["user"]);
+        }
+    }
+
+    /// Bring every copy of the users who changed up to date, in one pass
+    /// however many an event changed, and say who they are (sorted) for the
+    /// copies the app keeps. Nothing to do costs nothing.
+    pub fn settle_users(&mut self) -> Vec<Id> {
+        let mut ids = std::mem::take(&mut self.changed_users);
+        if ids.is_empty() {
+            return ids;
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        let (users, me) = (&self.users, self.me.as_ref());
+        let fresh = |id: Id| {
+            ids.binary_search(&id).ok()?;
+            me.filter(|m| m.id == id).or_else(|| users.get(&id))
+        };
+        for cm in self.messages.values_mut() {
+            for m in cm.list.iter_mut().chain(cm.present.iter_mut()) {
+                refresh_message(m, &fresh);
+            }
+        }
+        let rows = self.member_lists.values_mut().flat_map(|l| l.items.iter_mut().flatten()).filter_map(|item| match item {
+            ListItem::Member { user, .. } => Some(user),
+            _ => None,
+        });
+        let friends = self.relationships.values_mut().filter_map(|r| r.user.as_mut());
+        let suggested = self.friend_suggestions.values_mut().map(|s| &mut s.user);
+        for copy in rows.chain(friends).chain(suggested) {
+            if let Some(u) = fresh(copy.id) {
+                sync_user_identity(copy, u);
+            }
+        }
+        let dms: Vec<Id> = self.channels.private().filter(|c| c.recipients.iter().any(|u| fresh(u.id).is_some())).map(|c| c.id).collect();
+        for id in dms {
+            for copy in self.channels.get_mut(&id).into_iter().flat_map(|c| &mut c.recipients) {
+                if let Some(u) = fresh(copy.id) {
+                    sync_user_identity(copy, u);
+                }
+            }
+        }
+        ids
+    }
+
+    /// Give a message's people what is known of them now.
+    pub fn reconcile_message(&self, m: &mut Message) {
+        refresh_message(m, &|id| self.known_user(id));
+    }
+
+    /// A message kept outside the store, after `changed` (sorted) changed.
+    pub fn refresh_copy(&self, m: &mut Message, changed: &[Id]) {
+        refresh_message(m, &|id| changed.binary_search(&id).ok().and_then(|_| self.known_user(id)));
+    }
+
+    /// The people of a DM or group DM: what is known of them now.
+    fn learn_recipients(&mut self, ch: &mut Channel, list: &Value) {
+        for u in list.as_array().into_iter().flatten() {
+            self.learn_fetched_value(u);
+        }
+        for r in &mut ch.recipients {
+            if let Some(known) = self.known_user(r.id) {
+                sync_user_identity(r, known);
+            }
+        }
+    }
+
+    /// Show a disk-cached page while the fresh one loads. It is older than
+    /// anything known: it only adds people nothing is known of, and its
+    /// messages take the known names and pictures before they are shown.
+    pub fn load_cached_messages(&mut self, channel: Id, mut list: Vec<Message>) -> bool {
+        if !self.messages.get(&channel).is_some_and(|cm| !cm.loaded && cm.list.is_empty()) {
+            return false;
+        }
+        // (Newest first, so the first name met is the latest of the page.)
+        for m in list.iter().rev() {
+            let mut users = Vec::new();
+            message_users(m, &mut users);
+            for u in users.into_iter().rev() {
+                if u.id.0 != 0 && !u.username.is_empty() && self.known_user(u.id).is_none() {
+                    self.users.insert(u.id, u.clone());
+                }
+            }
+        }
+        for m in &mut list {
+            self.reconcile_message(m);
+        }
+        let Some(cm) = self.messages.get_mut(&channel) else { return false };
+        cm.list = list;
+        cm.loaded = true;
+        cm.from_cache = true;
+        cm.has_more = true;
+        true
+    }
+
     // ---- READY / guilds / channels -------------------------------------
 
     pub fn load_ready(&mut self, d: &Value) {
@@ -887,6 +1354,11 @@ impl Store {
         self.channel_rows_memo.get_mut().clear();
         self.unread_memo.get_mut().1.clear();
         self.me = User::deserialize(&d["user"]).ok();
+        if let Some(me) = self.me.clone() {
+            if self.users.insert(me.id, me.clone()).is_some_and(|old| user_identity_changed(&old, &me)) {
+                self.changed_users.push(me.id);
+            }
+        }
         self.account_checks = AccountChecks::from_user(&d["user"]);
         self.age = crate::sensitive::Age::from_ready(d);
         self.account_email = d["user"]["email"].as_str().map(String::from);
@@ -910,10 +1382,10 @@ impl Store {
 
         // The compact READY lists everyone once; DMs, friends and members
         // then name them by ID.
+        // (Merged rather than replaced: a reconnect, or the snapshot shown
+        // before this READY, left copies that have to follow.)
         for u in d["users"].as_array().into_iter().flatten() {
-            if let Ok(u) = User::deserialize(u) {
-                self.users.insert(u.id, u);
-            }
+            self.merge_user_value(u);
         }
 
         self.guild_order.clear();
@@ -1017,11 +1489,9 @@ impl Store {
         self.relationships.clear();
         for r in d["relationships"].as_array().into_iter().flatten() {
             if let Ok(mut rel) = Relationship::deserialize(r) {
-                if rel.user.is_none() {
-                    rel.user = self.users.get(&rel.id).cloned();
-                }
-                if let Some(u) = &rel.user {
-                    self.users.insert(u.id, u.clone());
+                self.merge_user_value(&r["user"]);
+                if let Some(known) = self.users.get(&rel.id) {
+                    rel.user = Some(known.clone());
                 }
                 self.relationships.insert(rel.id, rel);
             }
@@ -1054,6 +1524,8 @@ impl Store {
         let Ok(mut ch) = Channel::deserialize(c) else { return };
         if ch.recipients.is_empty() {
             ch.recipients = ids(&c["recipient_ids"]).into_iter().filter_map(|id| self.users.get(&id).cloned()).collect();
+        } else {
+            self.learn_recipients(&mut ch, &c["recipients"]);
         }
         self.without_me(&mut ch);
         self.channels.insert(ch.id, ch);
@@ -1131,11 +1603,8 @@ impl Store {
                 ch.last_message_id = Some(last);
             }
         }
-        for m in d["updated_members"].as_array().into_iter().flatten() {
-            self.remember_member(guild, m);
-            if let Ok(u) = User::deserialize(&m["user"]) {
-                self.users.entry(u.id).or_insert(u);
-            }
+        if let Some(members) = d["updated_members"].as_array() {
+            self.member_chunk(guild, members);
         }
         for vs in d["updated_voice_states"].as_array().into_iter().flatten() {
             self.voice_state_in(Some(guild), vs);
@@ -1280,9 +1749,7 @@ impl Store {
     /// The event's creator, when the event comes with them.
     fn event_creator(&mut self, v: &Value) {
         if v["creator"].is_object() {
-            if let Ok(u) = User::deserialize(&v["creator"]) {
-                self.users.entry(u.id).or_insert(u);
-            }
+            self.learn_fetched_value(&v["creator"]);
         }
     }
 
@@ -1373,6 +1840,7 @@ impl Store {
 
     pub fn upsert_channel(&mut self, v: &Value) {
         let Ok(mut ch) = Channel::deserialize(v) else { return };
+        self.learn_recipients(&mut ch, &v["recipients"]);
         self.without_me(&mut ch);
         // A thread sent with your membership of it: you're in it.
         if v["member"].is_object() && channel_kind::is_thread(ch.kind) {
@@ -1392,6 +1860,8 @@ impl Store {
     /// left a group DM (`{channel_id, user}`).
     pub fn group_recipient(&mut self, v: &Value, added: bool) {
         let (Some(channel), Ok(user)) = (Id::from_value(&v["channel_id"]), User::deserialize(&v["user"])) else { return };
+        self.merge_user_value(&v["user"]);
+        let user = self.known_user(user.id).cloned().unwrap_or(user);
         let Some(ch) = self.channels.get_mut(&channel) else { return };
         ch.recipients.retain(|u| u.id != user.id);
         if added && Some(user.id) != self.me.as_ref().map(|m| m.id) {
@@ -1535,6 +2005,28 @@ impl Store {
     }
 
     pub fn member_update(&mut self, v: &Value) {
+        self.merge_user_value(&v["user"]);
+        // The member list's rows keep their own copy of the member, and the
+        // list's next update need not mention them.
+        if let (Some(gid), Some(uid)) = (Id::from_value(&v["guild_id"]), Id::from_value(&v["user"]["id"])) {
+            for list in self.member_lists.iter_mut().filter(|((g, _), _)| *g == gid).map(|(_, l)| l) {
+                for item in list.items.iter_mut().flatten() {
+                    let ListItem::Member { user, nick, roles, styles, .. } = item else { continue };
+                    if user.id != uid {
+                        continue;
+                    }
+                    if v.get("nick").is_some() {
+                        *nick = v["nick"].as_str().map(String::from);
+                    }
+                    if v["roles"].is_array() {
+                        *roles = ids(&v["roles"]);
+                    }
+                    if v.get("display_name_styles").is_some() {
+                        *styles = member_styles(v);
+                    }
+                }
+            }
+        }
         let me = self.me_id();
         if Id::from_value(&v["user"]["id"]) == me && me.is_some() {
             if let Some(gid) = Id::from_value(&v["guild_id"]) {
@@ -2589,7 +3081,13 @@ impl Store {
     /// Put a friend-list entry back as it was before [`Self::my_relationship`].
     pub fn restore_relationship(&mut self, user: Id, before: Option<Relationship>) {
         match before {
-            Some(r) => self.relationships.insert(user, r),
+            Some(mut r) => {
+                // (They may have changed their name since.)
+                if let (Some(copy), Some(known)) = (r.user.as_mut(), self.users.get(&user)) {
+                    sync_user_identity(copy, known);
+                }
+                self.relationships.insert(user, r)
+            }
             None => self.relationships.remove(&user),
         };
     }
@@ -2615,94 +3113,113 @@ impl Store {
     pub fn member_list_update(&mut self, v: &Value) {
         let Some(gid) = Id::from_value(&v["guild_id"]) else { return };
         let Some(list_id) = v["id"].as_str() else { return };
-        let mut fresh_presences = Vec::new();
-        // Members this update brings: only theirs go into the shared member
-        // cache. The rest of the list is as old as the op that brought it,
-        // and copying it back each time undid newer GUILD_MEMBER_UPDATEs.
-        let mut fresh_members = Vec::new();
-        let list = self.member_lists.entry((gid, list_id.to_string())).or_default();
-        if let Some(n) = v["member_count"].as_u64() {
-            list.member_count = n as u32;
-        }
-        if let Some(n) = v["online_count"].as_u64() {
-            list.online_count = n as u32;
-        }
-        if let Some(groups) = v["groups"].as_array() {
-            list.group_counts = groups
-                .iter()
-                .filter_map(|g| {
-                    let id = g["id"].as_str().map(String::from).or_else(|| Id::from_value(&g["id"]).map(|i| i.to_string()))?;
-                    Some((id, g["count"].as_u64().unwrap_or(0) as u32))
-                })
-                .collect();
-        }
-        // A list has a row per member and per group heading; an index past
-        // that (plus slack for counts that lag behind) is not one to grow to.
-        let max_len = list.member_count as usize + list.group_counts.len() + 1024;
-        let index = |v: &Value| v.as_u64().map_or(0, |n| n.min(max_len as u64) as usize);
-        for op in v["ops"].as_array().into_iter().flatten() {
-            match op["op"].as_str().unwrap_or("") {
-                "SYNC" => {
-                    let start = index(&op["range"][0]);
-                    for (i, item) in op["items"].as_array().into_iter().flatten().enumerate() {
-                        let idx = start + i;
+        let list_key = (gid, list_id.to_string());
+        let mut fresh_presences: Vec<(Id, Presence)> = Vec::new();
+        // Members this update brings: only theirs go into the shared user,
+        // presence and member caches. The rest of the list is as old as the op
+        // that brought it, and copying it back each time undid newer updates.
+        let mut fresh_members: Vec<(Id, MemberInfo)> = Vec::new();
+        let mut fresh_users: Vec<&Value> = Vec::new();
+        {
+            let list = self.member_lists.entry(list_key.clone()).or_default();
+            if let Some(n) = v["member_count"].as_u64() {
+                list.member_count = n as u32;
+            }
+            if let Some(n) = v["online_count"].as_u64() {
+                list.online_count = n as u32;
+            }
+            if let Some(groups) = v["groups"].as_array() {
+                list.group_counts = groups
+                    .iter()
+                    .filter_map(|g| {
+                        let id = g["id"].as_str().map(String::from).or_else(|| Id::from_value(&g["id"]).map(|i| i.to_string()))?;
+                        Some((id, g["count"].as_u64().unwrap_or(0) as u32))
+                    })
+                    .collect();
+            }
+            // A list has a row per member and per group heading; an index past
+            // that (plus slack for counts that lag behind) is not one to grow to.
+            let max_len = list.member_count as usize + list.group_counts.len() + 1024;
+            let index = |v: &Value| v.as_u64().map_or(0, |n| n.min(max_len as u64) as usize);
+            for op in v["ops"].as_array().into_iter().flatten() {
+                match op["op"].as_str().unwrap_or("") {
+                    "SYNC" => {
+                        let start = index(&op["range"][0]);
+                        for (i, item) in op["items"].as_array().into_iter().flatten().enumerate() {
+                            let idx = start + i;
+                            if idx >= max_len {
+                                break;
+                            }
+                            if list.items.len() <= idx {
+                                list.items.resize(idx + 1, None);
+                            }
+                            list.items[idx] = parse_list_item(item);
+                            collect_list_member(item, &list.items[idx], &mut fresh_members, &mut fresh_presences, &mut fresh_users);
+                        }
+                    }
+                    "INSERT" => {
+                        let idx = index(&op["index"]).min(list.items.len());
+                        list.items.insert(idx, parse_list_item(&op["item"]));
+                        collect_list_member(&op["item"], &list.items[idx], &mut fresh_members, &mut fresh_presences, &mut fresh_users);
+                    }
+                    "UPDATE" => {
+                        let idx = index(&op["index"]);
                         if idx >= max_len {
-                            break;
+                            continue;
                         }
                         if list.items.len() <= idx {
                             list.items.resize(idx + 1, None);
                         }
-                        list.items[idx] = parse_list_item(item);
-                        fresh_members.extend(list_member(&list.items[idx]));
+                        list.items[idx] = parse_list_item(&op["item"]);
+                        collect_list_member(&op["item"], &list.items[idx], &mut fresh_members, &mut fresh_presences, &mut fresh_users);
                     }
-                }
-                "INSERT" => {
-                    let idx = index(&op["index"]).min(list.items.len());
-                    list.items.insert(idx, parse_list_item(&op["item"]));
-                    fresh_members.extend(list_member(&list.items[idx]));
-                }
-                "UPDATE" => {
-                    let idx = index(&op["index"]);
-                    if idx >= max_len {
-                        continue;
+                    "DELETE" => {
+                        let idx = index(&op["index"]);
+                        if idx < list.items.len() {
+                            list.items.remove(idx);
+                        }
                     }
-                    if list.items.len() <= idx {
-                        list.items.resize(idx + 1, None);
+                    "INVALIDATE" => {
+                        let (a, b) = (index(&op["range"][0]), index(&op["range"][1]));
+                        for slot in list.items.iter_mut().take(b.saturating_add(1)).skip(a) {
+                            *slot = None;
+                        }
                     }
-                    list.items[idx] = parse_list_item(&op["item"]);
-                    fresh_members.extend(list_member(&list.items[idx]));
+                    _ => {}
                 }
-                "DELETE" => {
-                    let idx = index(&op["index"]);
-                    if idx < list.items.len() {
-                        list.items.remove(idx);
-                    }
-                }
-                "INVALIDATE" => {
-                    let (a, b) = (index(&op["range"][0]), index(&op["range"][1]));
-                    for slot in list.items.iter_mut().take(b.saturating_add(1)).skip(a) {
-                        *slot = None;
-                    }
-                }
-                _ => {}
             }
         }
-        // Keep the shared presence/user caches warm from the list.
-        for item in list.items.iter().flatten() {
-            if let ListItem::Member { user, presence, .. } = item {
-                fresh_presences.push((user.clone(), presence.clone()));
-            }
-        }
-        for (u, p) in fresh_presences {
+        for (uid, p) in fresh_presences {
             // People RustCord already tracks get live PRESENCE_UPDATEs; the list's
             // copy is this server's view and mustn't replace theirs.
-            if !self.presence_ts.contains_key(&u.id) && (p.status != "offline" || self.presences.contains_key(&u.id)) {
-                self.presences.insert(u.id, p);
+            if !self.presence_ts.contains_key(&uid) && (p.status != "offline" || self.presences.contains_key(&uid)) {
+                self.presences.insert(uid, p);
             }
-            self.users.entry(u.id).or_insert(u);
         }
+        for u in fresh_users {
+            self.merge_user_value(u);
+        }
+        let mut touched = Vec::with_capacity(fresh_members.len());
         for (uid, info) in fresh_members {
+            touched.push(uid);
             self.members.insert((gid, uid), info);
+        }
+        // Newly placed rows from partial user payloads take the merged identity
+        // rather than leaving omitted fields blank.
+        if !touched.is_empty() {
+            touched.sort_unstable();
+            touched.dedup();
+            if let Some(list) = self.member_lists.get_mut(&list_key) {
+                for item in list.items.iter_mut().flatten() {
+                    if let ListItem::Member { user, .. } = item {
+                        if touched.binary_search(&user.id).is_ok() {
+                            if let Some(known) = self.me.as_ref().filter(|m| m.id == user.id).or_else(|| self.users.get(&user.id)) {
+                                sync_user_identity(user, known);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -2803,14 +3320,12 @@ impl Store {
             );
         }
         let member = &v["member"];
-        if let Ok(m) = User::deserialize(&member["user"]) {
-            if !m.username.is_empty() {
-                if let Some(g) = Id::from_value(&v["guild_id"]) {
-                    let info = MemberInfo { nick: member["nick"].as_str().map(str::to_string), roles: ids(&member["roles"]), styles: member_styles(member) };
-                    self.members.insert((g, m.id), info);
-                }
-                self.users.insert(m.id, m);
+        if member.is_object() {
+            // (One without roles is only a part of the member: what is known stays.)
+            if let Some(g) = guild.filter(|_| member["roles"].is_array()) {
+                self.remember_member(g, member);
             }
+            self.merge_user_value(&member["user"]);
         }
     }
 
@@ -2819,9 +3334,15 @@ impl Store {
         if Id::from_value(&v["id"]).is_none() || Id::from_value(&v["id"]) != self.me_id() {
             return;
         }
-        if let Ok(u) = User::deserialize(v) {
-            self.users.insert(u.id, u.clone());
-            self.me = Some(u);
+        if let (Some(me), Some(obj)) = (self.me.as_mut(), v.as_object()) {
+            let before = me.clone();
+            apply_user_json(me, obj);
+            // (Your own change may be in `me` already, but not in the copies:
+            // `users` has what they show.)
+            let old = self.users.insert(me.id, me.clone()).unwrap_or(before);
+            if user_identity_changed(&old, me) {
+                self.changed_users.push(me.id);
+            }
         }
         if let Some(c) = AccountChecks::from_user(v) {
             self.account_checks = Some(c);
@@ -2994,32 +3515,32 @@ impl Store {
 
     /// A PRESENCE_UPDATE, or one entry of READY_SUPPLEMENTAL's presences.
     pub fn presence_update(&mut self, v: &Value) {
-        if let Ok(u) = User::deserialize(&v["user"]) {
-            if !u.username.is_empty() && Some(u.id) != self.me_id() {
-                self.users.insert(u.id, u);
-            }
+        // Check freshness before merging the user so a stale stamped presence
+        // cannot undo a newer name or avatar.
+        if self.put_presence(v) {
+            self.merge_user_value(&v["user"]);
         }
-        self.put_presence(v);
     }
 
     /// Someone has a presence per shared server plus one as a friend, and
     /// they can differ (a server can hide activities). Discord shows the most
     /// recently processed copy and, on a tie, the first one it got — servers
     /// come before friends. (Checked against the web client.)
-    fn put_presence(&mut self, v: &Value) {
-        let Some((id, p)) = parse_presence(v) else { return };
+    fn put_presence(&mut self, v: &Value) -> bool {
+        let Some((id, p)) = parse_presence(v) else { return false };
         if Some(id) == self.me_id() {
-            return;
+            return false;
         }
         let old = self.presence_ts.get(&id).copied();
         let ts = match v["processed_at_timestamp"].as_u64() {
-            Some(ts) if old.is_some_and(|old| ts <= old) => return,
+            Some(ts) if old.is_some_and(|old| ts <= old) => return false,
             Some(ts) => ts,
             // Unstamped: it's live, so it applies (keeping the last stamp).
             None => old.unwrap_or(0),
         };
         self.presence_ts.insert(id, ts);
         self.presences.insert(id, p);
+        true
     }
 
     /// `status_of`, but "mobile" when they're online only on their phone
@@ -3043,13 +3564,17 @@ impl Store {
     /// `since` and `user_ignored` it leaves out stay as they were.
     pub fn relationship_add(&mut self, v: &Value) {
         if let Ok(mut rel) = Relationship::deserialize(v) {
-            if let Some(u) = &rel.user {
-                self.users.insert(u.id, u.clone());
+            if v["user"].is_object() {
+                self.merge_user_value(&v["user"]);
             }
-            if let Some(old) = self.relationships.get(&rel.id) {
+            if let Some(known) = self.users.get(&rel.id) {
+                rel.user = Some(known.clone());
+            } else if let Some(old) = self.relationships.get(&rel.id) {
                 if rel.user.is_none() {
                     rel.user = old.user.clone();
                 }
+            }
+            if let Some(old) = self.relationships.get(&rel.id) {
                 if v.get("since").is_none() {
                     rel.since = old.since.clone();
                 }
@@ -3069,7 +3594,8 @@ impl Store {
             return false;
         }
         let name = v["reasons"].get(0).and_then(|r| r["name"].as_str()).filter(|n| !n.is_empty()).map(String::from);
-        self.users.entry(user.id).or_insert_with(|| user.clone());
+        self.learn_fetched_value(&v["suggested_user"]);
+        let user = self.known_user(user.id).cloned().unwrap_or(user);
         self.friend_suggestions.insert(user.id, FriendSuggestion { user, name });
         true
     }
@@ -3232,6 +3758,13 @@ impl Store {
             return false;
         }
         self.keep_thread(&mut m);
+        // Only someone new is learnt here: the event itself was (see
+        // `learn_message`), and a message put back after a failed delete is
+        // older than what is known.
+        if m.webhook_id.is_none() && !m.meta.fake && !m.author.username.is_empty() && self.known_user(m.author.id).is_none() {
+            self.users.insert(m.author.id, m.author.clone());
+        }
+        self.reconcile_message(&mut m);
         let Some(cm) = self.messages.get_mut(&m.channel_id) else { return false };
         // Reading history a jump left short of the present: a new message
         // isn't put after it (it would look like the next one), and the
@@ -3240,7 +3773,6 @@ impl Store {
             cm.present.clear();
             return false;
         }
-        self.users.insert(m.author.id, m.author.clone());
         // Replace RustCord's optimistic copy when the gateway echoes it back.
         if let Some(nonce) = m.nonce_string() {
             cm.list.retain(|x| !((x.meta.pending || x.meta.failed) && x.author.id == m.author.id && x.nonce_string().as_deref() == Some(nonce.as_str())));
@@ -3284,6 +3816,11 @@ impl Store {
     /// nothing else sends): keep it with the channels, for the message's
     /// thread card.
     fn keep_thread(&mut self, m: &mut Message) {
+        // The shown message takes the original's author, so a webhook's stays
+        // marked as one: its name and picture are nobody's account's.
+        if m.kind == Message::THREAD_STARTER && m.webhook_id.is_none() {
+            m.webhook_id = m.referenced_message.as_ref().and_then(|r| r.webhook_id);
+        }
         m.show_thread_starter();
         if let Some(t) = m.thread.take() {
             self.channels.insert(t.id, *t);
@@ -3293,9 +3830,9 @@ impl Store {
     /// The authors, threads and games a REST page brings.
     fn learn_page(&mut self, msgs: &mut [Message]) {
         for m in msgs.iter_mut() {
-            self.users.insert(m.author.id, m.author.clone());
             self.keep_thread(m);
         }
+        self.learn_fetched_messages(msgs);
         for m in msgs.iter() {
             self.learn_games(&m.mention_games);
         }
@@ -4968,5 +5505,400 @@ mod tests {
         assert_eq!(store.mentions_by_guild().get(&Id(500)), None);
         store.mark_unread_from(Id(10), Id(5));
         assert!(store.guild_unread(Id(500)));
+    }
+
+    #[test]
+    fn list_update_brings_new_avatar_and_untouched_rows_keep_newer_name() {
+        let mut store = Store::default();
+        let row = |id: &str, name: &str, avatar: &str| {
+            json!({ "member": { "user": { "id": id, "username": name, "avatar": avatar }, "roles": [] } })
+        };
+        store.member_list_update(&json!({
+            "guild_id": "500", "id": "everyone", "member_count": 2, "online_count": 2,
+            "ops": [{ "op": "SYNC", "range": [0, 99], "items": [row("1", "alice", "a1"), row("2", "bob", "b1")] }],
+        }));
+        assert_eq!(store.users[&Id(1)].avatar.as_deref(), Some("a1"));
+        assert!(store.settle_users().is_empty(), "first discovery does not trigger a rescan");
+
+        // Alice renames elsewhere while row 0 in the list still holds her old name.
+        store.users.get_mut(&Id(1)).unwrap().username = "alice_new".into();
+
+        // An UPDATE for Bob brings Bob's new avatar and must not undo Alice's rename.
+        store.member_list_update(&json!({
+            "guild_id": "500", "id": "everyone",
+            "ops": [{ "op": "UPDATE", "index": 1, "item": row("2", "bob", "b2") }],
+        }));
+        assert_eq!(store.users[&Id(1)].username, "alice_new");
+        assert_eq!(store.users[&Id(2)].avatar.as_deref(), Some("b2"));
+        assert_eq!(store.settle_users(), vec![Id(2)]);
+    }
+
+    #[test]
+    fn member_update_refreshes_loaded_message_mentions_reply_and_dm() {
+        let mut store = Store::default();
+        store.me = Some(User { id: Id(1), username: "me".into(), ..Default::default() });
+        store.users.insert(
+            Id(2),
+            User { id: Id(2), username: "old".into(), global_name: Some("Old Name".into()), avatar: Some("av1".into()), bot: true, ..Default::default() },
+        );
+        store.add_private_channel(&json!({ "id": "100", "type": 1, "recipient_ids": ["2"] }));
+        store.relationship_add(&json!({ "id": "2", "type": 1 }));
+
+        let ch = Id(10);
+        store.messages.entry(ch).or_default().loaded = true;
+        let old_author = store.users[&Id(2)].clone();
+        let replied = Message {
+            id: Id(50),
+            channel_id: ch,
+            author: old_author.clone(),
+            ..Default::default()
+        };
+        let msg = Message {
+            id: Id(51),
+            channel_id: ch,
+            author: old_author.clone(),
+            mentions: vec![old_author],
+            referenced_message: Some(Box::new(replied)),
+            ..Default::default()
+        };
+        let mut fake = Message {
+            id: Id(52),
+            channel_id: ch,
+            author: User { id: Id(2), username: "fake_name".into(), ..Default::default() },
+            ..Default::default()
+        };
+        fake.meta.fake = true;
+        store.insert_message(msg);
+        store.insert_message(fake);
+        assert!(store.settle_users().is_empty());
+
+        store.member_update(&json!({
+            "guild_id": "500",
+            "user": { "id": "2", "username": "new", "global_name": "New Name", "avatar": "av2" },
+            "roles": [],
+        }));
+        assert_eq!(store.settle_users(), vec![Id(2)]);
+        let loaded = store.message(ch, Id(51)).unwrap();
+        assert_eq!(loaded.author.username, "new");
+        assert_eq!(loaded.author.global_name.as_deref(), Some("New Name"));
+        assert_eq!(loaded.author.avatar.as_deref(), Some("av2"));
+        assert!(loaded.author.bot, "bot flag stays");
+        assert_eq!(loaded.mentions[0].username, "new");
+        assert_eq!(loaded.referenced_message.as_ref().unwrap().author.username, "new");
+        assert_eq!(store.message(ch, Id(52)).unwrap().author.username, "fake_name", "plugin-made message stays untouched");
+        assert_eq!(store.channels[&Id(100)].recipients[0].username, "new");
+        assert_eq!(store.channels[&Id(100)].recipients[0].global_name.as_deref(), Some("New Name"));
+        assert_eq!(store.relationships[&Id(2)].user.as_ref().unwrap().username, "new");
+        // The same again changes nothing, so nothing is gone through.
+        store.member_update(&json!({ "guild_id": "500", "user": { "id": "2", "username": "new", "global_name": "New Name", "avatar": "av2" }, "roles": [] }));
+        assert!(store.settle_users().is_empty());
+    }
+
+    #[test]
+    fn partial_user_merge_clears_null_keeps_missing_and_rejects_empty_username() {
+        let mut store = Store::default();
+        store.merge_user_value(&json!({
+            "id": "2",
+            "username": "pat",
+            "global_name": "Pat",
+            "avatar": "av1",
+            "avatar_decoration_data": { "asset": "deco1", "sku_id": "9" },
+            "primary_guild": { "identity_guild_id": "500", "identity_enabled": true, "tag": "SOL", "badge": "b1" },
+            "display_name_styles": { "font_id": 1, "effect_id": 2, "colors": [10] },
+            "bio": "keep me",
+            "system": true,
+        }));
+
+        // Empty username never replaces a known user or clears fields.
+        assert!(!store.merge_user_value(&json!({ "id": "2", "username": "", "avatar": null })));
+        assert_eq!(store.users[&Id(2)].username, "pat");
+        assert_eq!(store.users[&Id(2)].avatar.as_deref(), Some("av1"));
+
+        // Missing avatar and bio stay as they were; unchanged payload reports false.
+        assert!(!store.merge_user_value(&json!({ "id": "2", "username": "pat" })));
+        assert_eq!(store.users[&Id(2)].avatar.as_deref(), Some("av1"));
+        assert_eq!(store.users[&Id(2)].bio.as_deref(), Some("keep me"));
+        assert!(store.users[&Id(2)].system);
+
+        // Explicit null clears nullable fields while keeping omitted ones.
+        assert!(store.merge_user_value(&json!({ "id": "2", "avatar": null, "primary_guild": null })));
+        assert_eq!(store.users[&Id(2)].avatar, None);
+        assert!(store.users[&Id(2)].primary_guild.is_none());
+        assert_eq!(store.users[&Id(2)].global_name.as_deref(), Some("Pat"));
+        assert_eq!(store.users[&Id(2)].avatar_decoration_data.as_ref().map(|d| d.asset.as_str()), Some("deco1"));
+        assert_eq!(store.users[&Id(2)].display_name_styles.as_ref().map(|s| s.font_id), Some(1));
+        assert_eq!(store.users[&Id(2)].bio.as_deref(), Some("keep me"));
+    }
+
+    #[test]
+    fn webhook_author_is_never_merged_or_overwritten() {
+        let mut store = Store::default();
+        store.users.insert(Id(2), User { id: Id(2), username: "real".into(), avatar: Some("real_av".into()), ..Default::default() });
+        let ch = Id(10);
+        store.messages.entry(ch).or_default().loaded = true;
+        let hook = Message {
+            id: Id(70),
+            channel_id: ch,
+            webhook_id: Some(Id(999)),
+            author: User { id: Id(2), username: "Hook Name".into(), avatar: Some("hook_av".into()), ..Default::default() },
+            ..Default::default()
+        };
+        store.insert_message(hook);
+        assert_eq!(store.users[&Id(2)].username, "real", "webhook does not overwrite canonical user");
+        assert_eq!(store.message(ch, Id(70)).unwrap().author.username, "Hook Name");
+
+        // Later canonical change still leaves the webhook message's per-message identity alone.
+        assert!(store.merge_user_value(&json!({ "id": "2", "username": "real2", "avatar": "real_av2" })));
+        assert_eq!(store.settle_users(), vec![Id(2)]);
+        let loaded = store.message(ch, Id(70)).unwrap();
+        assert_eq!(loaded.author.username, "Hook Name");
+        assert_eq!(loaded.author.avatar.as_deref(), Some("hook_av"));
+    }
+
+    #[test]
+    fn cached_page_keeps_newer_user_while_discord_page_updates_it() {
+        let mut store = Store::default();
+        store.users.insert(Id(2), User { id: Id(2), username: "newer".into(), avatar: Some("av_new".into()), ..Default::default() });
+        let ch = Id(10);
+        store.messages.entry(ch).or_default();
+        let stale_msg = Message {
+            id: Id(80),
+            channel_id: ch,
+            author: User { id: Id(2), username: "older".into(), avatar: Some("av_old".into()), ..Default::default() },
+            ..Default::default()
+        };
+        assert!(store.load_cached_messages(ch, vec![stale_msg]));
+        assert_eq!(store.users[&Id(2)].username, "newer", "disk cache does not undo a newer name");
+        assert_eq!(store.message(ch, Id(80)).unwrap().author.username, "newer", "cached message takes known identity");
+        assert_eq!(store.message(ch, Id(80)).unwrap().author.avatar.as_deref(), Some("av_new"));
+
+        // A fresh page fetched from Discord is current and updates the user.
+        let fresh_msg = Message {
+            id: Id(80),
+            channel_id: ch,
+            author: User { id: Id(2), username: "newest".into(), avatar: Some("av_newest".into()), ..Default::default() },
+            ..Default::default()
+        };
+        store.add_history(ch, None, vec![fresh_msg]);
+        assert_eq!(store.users[&Id(2)].username, "newest");
+        assert_eq!(store.message(ch, Id(80)).unwrap().author.username, "newest");
+        assert_eq!(store.settle_users(), vec![Id(2)]);
+    }
+
+    #[test]
+    fn stale_stamped_presence_does_not_replace_newer_user() {
+        let mut store = Store::default();
+        store.presence_update(&json!({
+            "user": { "id": "2", "username": "newer", "avatar": "av2" },
+            "status": "online",
+            "processed_at_timestamp": 200,
+        }));
+        assert_eq!(store.users[&Id(2)].username, "newer");
+
+        // Older or tied stamped presence is ignored before merging the user.
+        store.presence_update(&json!({
+            "user": { "id": "2", "username": "stale", "avatar": "av1" },
+            "status": "idle",
+            "processed_at_timestamp": 100,
+        }));
+        store.presence_update(&json!({
+            "user": { "id": "2", "username": "tied", "avatar": "av1" },
+            "status": "dnd",
+            "processed_at_timestamp": 200,
+        }));
+        assert_eq!(store.users[&Id(2)].username, "newer");
+        assert_eq!(store.users[&Id(2)].avatar.as_deref(), Some("av2"));
+
+        // An unstamped live avatar-only presence patch applies while keeping the username.
+        store.presence_update(&json!({
+            "user": { "id": "2", "avatar": "av3" },
+            "status": "online",
+        }));
+        assert_eq!(store.users[&Id(2)].username, "newer");
+        assert_eq!(store.users[&Id(2)].avatar.as_deref(), Some("av3"));
+    }
+
+    #[test]
+    fn own_user_update_and_passive_or_voice_updates_refresh_copies() {
+        let mut store = Store::default();
+        store.me = Some(User { id: Id(1), username: "me".into(), avatar: Some("m1".into()), premium_type: Some(2), ..Default::default() });
+        let ch = Id(10);
+        store.messages.entry(ch).or_default().loaded = true;
+        store.insert_message(Message {
+            id: Id(90),
+            channel_id: ch,
+            author: User { id: Id(1), username: "me".into(), avatar: Some("m1".into()), ..Default::default() },
+            ..Default::default()
+        });
+        store.own_user_update(&json!({ "id": "1", "username": "me_new", "avatar": null }));
+        assert_eq!(store.me.as_ref().unwrap().username, "me_new");
+        assert_eq!(store.me.as_ref().unwrap().avatar, None);
+        assert_eq!(store.me.as_ref().unwrap().premium_type, Some(2));
+        assert_eq!(store.settle_users(), vec![Id(1)]);
+        assert_eq!(store.message(ch, Id(90)).unwrap().author.username, "me_new");
+
+        // Passive update and voice state update merge newer user details too.
+        store.users.insert(Id(3), User { id: Id(3), username: "carol".into(), avatar: Some("c1".into()), ..Default::default() });
+        store.passive_update(&json!({
+            "guild_id": "500",
+            "updated_members": [{ "user": { "id": "3", "username": "carol", "avatar": "c2" }, "roles": [] }],
+        }));
+        assert_eq!(store.users[&Id(3)].avatar.as_deref(), Some("c2"));
+        store.voice_state_in(
+            Some(Id(500)),
+            &json!({ "user_id": "3", "channel_id": "11", "member": { "user": { "id": "3", "username": "carol3" }, "nick": "C", "roles": [] } }),
+        );
+        assert_eq!(store.users[&Id(3)].username, "carol3");
+        assert_eq!(store.users[&Id(3)].avatar.as_deref(), Some("c2"));
+        assert_eq!(store.members[&(Id(500), Id(3))].nick.as_deref(), Some("C"));
+    }
+
+    fn named(id: u64, name: &str) -> User {
+        User { id: Id(id), username: name.into(), ..Default::default() }
+    }
+
+    fn by(id: u64, author: User) -> Message {
+        Message { id: Id(id), channel_id: Id(10), author, ..Default::default() }
+    }
+
+    #[test]
+    fn an_answer_asked_for_before_a_live_change_does_not_undo_it() {
+        let mut store = Store::default();
+        store.users.insert(Id(2), User { avatar_decoration_data: Some(discord::model::AvatarDecoration { asset: "deco".into(), sku_id: None }), ..named(2, "old") });
+        // Nothing live yet: a page is news. What it lacks stays.
+        store.add_history(Id(10), None, vec![by(80, named(2, "paged"))]);
+        assert_eq!(store.users[&Id(2)].username, "paged");
+        assert!(store.users[&Id(2)].avatar_decoration_data.is_some());
+        store.settle_users();
+
+        assert!(store.merge_user_value(&json!({ "id": "2", "username": "live" })));
+        store.settle_users();
+        let mut reply = by(81, named(2, "paged"));
+        reply.referenced_message = Some(Box::new(by(79, named(2, "paged"))));
+        store.add_history(Id(10), None, vec![reply]);
+        store.learn_fetched_value(&json!({ "id": "2", "username": "paged" }));
+        assert!(store.settle_users().is_empty());
+        assert_eq!(store.users[&Id(2)].username, "live");
+        let shown = store.message(Id(10), Id(81)).unwrap();
+        assert_eq!(shown.author.username, "live");
+        assert_eq!(shown.referenced_message.as_ref().unwrap().author.username, "live");
+    }
+
+    #[test]
+    fn a_page_tells_of_the_people_it_only_mentions_or_answers() {
+        let mut store = Store::default();
+        store.users.insert(Id(2), named(2, "old"));
+        let mut m = by(81, named(3, "carol"));
+        m.referenced_message = Some(Box::new(by(79, named(2, "new"))));
+        m.mentions = vec![named(4, "dave")];
+        store.add_history(Id(10), None, vec![m]);
+        assert_eq!(store.message(Id(10), Id(81)).unwrap().referenced_message.as_ref().unwrap().author.username, "new");
+        // Someone only mentioned is known from then on, so their mention follows.
+        assert!(store.merge_user_value(&json!({ "id": "4", "username": "david" })));
+        assert_eq!(store.settle_users(), vec![Id(2), Id(4)]);
+        assert_eq!(store.message(Id(10), Id(81)).unwrap().mentions[0].username, "david");
+    }
+
+    #[test]
+    fn a_message_put_back_after_a_failed_delete_takes_the_new_name() {
+        let mut store = Store::default();
+        store.add_history(Id(10), None, vec![by(80, named(2, "old"))]);
+        let before = store.message(Id(10), Id(80)).unwrap().clone();
+        store.remove_message(Id(10), Id(80));
+        assert!(store.merge_user_value(&json!({ "id": "2", "username": "new" })));
+        store.settle_users();
+        store.insert_message(before);
+        assert_eq!(store.users[&Id(2)].username, "new");
+        assert_eq!(store.message(Id(10), Id(80)).unwrap().author.username, "new");
+    }
+
+    #[test]
+    fn a_thread_started_from_a_webhooks_message_keeps_its_name() {
+        let mut store = Store::default();
+        store.users.insert(Id(2), named(2, "real"));
+        let mut hook = by(70, named(2, "Hook Name"));
+        hook.webhook_id = Some(Id(2));
+        let starter = Message { kind: Message::THREAD_STARTER, referenced_message: Some(Box::new(hook)), ..by(81, named(2, "real")) };
+        store.add_history(Id(10), None, vec![starter]);
+        assert!(store.merge_user_value(&json!({ "id": "2", "username": "real2" })));
+        store.settle_users();
+        assert_eq!(store.message(Id(10), Id(81)).unwrap().author.username, "Hook Name");
+    }
+
+    #[test]
+    fn a_new_nickname_reaches_the_member_list_and_part_of_a_member_erases_nothing() {
+        let mut store = Store::default();
+        store.member_list_update(&json!({
+            "guild_id": "500", "id": "everyone", "member_count": 1, "online_count": 1,
+            "ops": [{ "op": "SYNC", "range": [0, 99], "items": [{ "member": { "user": { "id": "2", "username": "alice" }, "nick": "Alice", "roles": ["7"] } }] }],
+        }));
+        let update = json!({ "guild_id": "500", "user": { "id": "2", "username": "alice" }, "nick": "Alicia", "roles": ["7", "8"] });
+        store.remember_member(Id(500), &update);
+        store.member_update(&update);
+        let Some(ListItem::Member { nick, roles, .. }) = &store.member_lists[&(Id(500), "everyone".to_string())].items[0] else { panic!("a member row") };
+        assert_eq!((nick.as_deref(), roles.len()), (Some("Alicia"), 2));
+
+        store.voice_state_in(Some(Id(500)), &json!({ "user_id": "2", "channel_id": "11", "member": { "user": { "id": "2" } } }));
+        let member = &store.members[&(Id(500), Id(2))];
+        assert_eq!((member.nick.as_deref(), member.roles.len()), (Some("Alicia"), 2));
+    }
+
+    #[test]
+    fn a_live_ready_corrects_what_the_snapshot_showed() {
+        let ready = |name: &str, me: &str| {
+            json!({
+                "user": { "id": "1", "username": me, "premium_type": 2 },
+                "users": [{ "id": "2", "username": name }],
+                "private_channels": [{ "id": "100", "type": 1, "recipient_ids": ["2"] }],
+                "relationships": [{ "id": "2", "type": 1 }],
+            })
+        };
+        let mut store = Store::default();
+        store.load_ready(&ready("old", "me_old"));
+        assert!(store.settle_users().is_empty(), "the first READY has no copies to go through");
+        store.messages.entry(Id(10)).or_default();
+        store.load_cached_messages(Id(10), vec![by(80, named(2, "older still")), by(81, named(1, "me_older"))]);
+        store.load_ready(&ready("new", "me_new"));
+        assert_eq!(store.settle_users(), vec![Id(1), Id(2)]);
+        assert_eq!(store.message(Id(10), Id(80)).unwrap().author.username, "new");
+        assert_eq!(store.message(Id(10), Id(81)).unwrap().author.username, "me_new");
+        assert_eq!(store.channels[&Id(100)].recipients[0].username, "new");
+        assert_eq!(store.relationships[&Id(2)].user.as_ref().unwrap().username, "new");
+    }
+
+    #[test]
+    fn your_own_change_is_not_undone_by_an_older_message_or_member() {
+        let mut store = Store::default();
+        store.load_ready(&json!({ "user": { "id": "1", "username": "me", "premium_type": 2, "avatar": "a1" } }));
+        store.add_history(Id(10), None, vec![by(80, User { avatar: Some("a1".into()), ..named(1, "me") })]);
+        // Saved in the profile editor, before Discord's USER_UPDATE.
+        store.me.as_mut().unwrap().avatar = Some("a2".into());
+        store.add_history(Id(10), None, vec![by(81, User { avatar: Some("a1".into()), ..named(1, "me") })]);
+        store.member_update(&json!({ "guild_id": "500", "user": { "id": "1", "username": "me", "avatar": "a1" }, "roles": [] }));
+        assert_eq!(store.me.as_ref().unwrap().avatar.as_deref(), Some("a2"));
+        assert_eq!(store.me.as_ref().unwrap().premium_type, Some(2));
+        assert_eq!(store.message(Id(10), Id(81)).unwrap().author.avatar.as_deref(), Some("a2"));
+        // The confirmation, though it tells `me` nothing new, reaches older copies.
+        store.own_user_update(&json!({ "id": "1", "username": "me", "avatar": "a2" }));
+        assert_eq!(store.settle_users(), vec![Id(1)]);
+        assert_eq!(store.message(Id(10), Id(80)).unwrap().author.avatar.as_deref(), Some("a2"));
+    }
+
+    #[test]
+    fn a_live_message_tells_of_known_people_only_until_its_channel_is_loaded() {
+        let mut store = Store::default();
+        store.users.insert(Id(2), named(2, "old"));
+        let v = json!({
+            "id": "90", "channel_id": "10", "author": { "id": "3", "username": "stranger" },
+            "mentions": [{ "id": "2", "username": "new" }],
+        });
+        store.learn_message(&v, false);
+        assert_eq!(store.users[&Id(2)].username, "new");
+        assert!(!store.users.contains_key(&Id(3)));
+        store.messages.entry(Id(10)).or_default().loaded = true;
+        store.learn_message(&v, true);
+        assert!(!store.users.contains_key(&Id(3)), "a webhook is nobody");
+        store.learn_message(&v, false);
+        assert!(store.users.contains_key(&Id(3)));
     }
 }

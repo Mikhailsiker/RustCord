@@ -8,10 +8,9 @@ use crate::app::RustCord;
 use crate::i18n::{tr, trf};
 use crate::store::Store;
 use crate::style::{bold, icon, medium};
-use discord::model::{channel_kind, permissions::MANAGE_THREADS, Channel, Id, User};
+use discord::model::{channel_kind, permissions::MANAGE_THREADS, Channel, Id};
 use eframe::egui::{self, pos2, vec2, Align2, Pos2, Rect, Sense, Ui};
 use reqwest::Method;
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -422,6 +421,13 @@ impl RustCord {
         }
     }
 
+    /// (The roster is in order of names, so a new one can move its row.)
+    pub(crate) fn thread_roster_users_changed(&mut self, changed: &[Id]) {
+        if let Some(r) = &mut self.thread_ui.roster {
+            r.dirty |= changed.iter().any(|id| r.users.contains(id));
+        }
+    }
+
     pub(crate) fn thread_roster_snapshot(&mut self, d: &Value) {
         let Some(r) = &mut self.thread_ui.roster else { return };
         if Id::from_value(&d["thread_id"]) != Some(r.id) || !d["members"].is_array() {
@@ -627,10 +633,8 @@ impl Roster {
         let id = Id::from_value(&entry["user_id"]).or_else(|| Id::from_value(&m["user"]["id"]))?;
         if m.is_object() {
             store.remember_member(self.guild, m);
-            if let Ok(user) = User::deserialize(&m["user"]) {
-                if user.id == id && !user.username.is_empty() {
-                    store.users.entry(id).or_insert(user);
-                }
+            if Id::from_value(&m["user"]["id"]) == Some(id) {
+                store.learn_fetched_value(&m["user"]);
             }
         }
         Some(id)
@@ -692,5 +696,10 @@ mod tests {
         assert_eq!(store.users[&Id(5)].username, "ellie");
         assert_eq!(store.members[&(Id(2), Id(5))].nick.as_deref(), Some("E"));
         assert!(r.pending.is_none());
+
+        // Someone known takes the name a later answer brings.
+        r.load(&mut store, &json!([{"user_id":"5","member":{"user":{"id":"5","username":"ellie2"},"roles":[]}}]));
+        assert_eq!(store.users[&Id(5)].username, "ellie2");
+        assert_eq!(store.settle_users(), vec![Id(5)]);
     }
 }

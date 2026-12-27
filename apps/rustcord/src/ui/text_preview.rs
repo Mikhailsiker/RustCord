@@ -452,7 +452,7 @@ impl RustCord {
         let Some(File::Ready { text, left, .. }) = self.text_previews.files.get(&a.url) else { return };
         let (text, left) = (text.clone(), *left);
         let t = self.theme.clone();
-        crate::style::backdrop(ctx, "text_preview_dim", Order::Foreground, 150);
+        crate::style::backdrop(ctx, "text_preview_dim", Order::Foreground, crate::style::scrim(ctx));
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let screen = ctx.screen_rect();
         let size = vec2((screen.width() - 80.0).min(1200.0), (screen.height() - 80.0).min(900.0));

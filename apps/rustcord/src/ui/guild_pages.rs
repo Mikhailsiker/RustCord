@@ -1344,7 +1344,7 @@ pub(super) fn modal_frame_on(ctx: &egui::Context, t: &Theme, id: &str, order: Or
     let screen = ctx.screen_rect();
     let dim = egui::Area::new(egui::Id::new((id, "dim"))).order(order).fixed_pos(screen.min).show(ctx, |ui| {
         let (_, r) = ui.allocate_exact_size(screen.size(), Sense::click());
-        ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(170));
+        ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(crate::style::scrim(ui.ctx())));
         r.clicked()
     });
     let area = egui::Area::new(egui::Id::new(id)).order(order).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
@@ -1694,9 +1694,7 @@ impl RustCord {
                     let mem = &m["member"];
                     if Id::from_value(&mem["user"]["id"]).is_some() {
                         self.store.remember_member(gid, mem);
-                        if let Ok(u) = User::deserialize(&mem["user"]) {
-                            self.store.users.entry(u.id).or_insert(u);
-                        }
+                        self.store.learn_fetched_value(&mem["user"]);
                     }
                 }
                 let rows = parse_member_rows(&v);

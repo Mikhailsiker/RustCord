@@ -388,7 +388,7 @@ impl RustCord {
 
         let (row, _) = ui.allocate_exact_size(vec2(w / 2.0, 40.0), Sense::hover());
         let p = ui.painter();
-        p.rect(row, 8.0, crate::ui::select::field_fill(t), Stroke::new(1.0_f32, overlay(0.2)));
+        p.rect(row, 8.0, crate::ui::select::field_fill(t), Stroke::new(1.0_f32, t.toast.border));
         let mut x = row.left() + 12.0;
         if let Some(s) = &sound {
             x += paint_sound_emoji(ui, s, pos2(x, row.center().y), 20.0) + 8.0;

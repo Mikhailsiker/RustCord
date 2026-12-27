@@ -483,8 +483,8 @@ pub struct PendingUpload {
     /// AnonymiseFileNames' button on the attachment: rename it or keep its
     /// name (None: the plugin's default).
     pub anonymise: Option<bool>,
-    /// Pictures are in memory (for the preview); other files stay on disk
-    /// until they are sent.
+    /// In memory for small pictures, GIFs and what was pasted; other files
+    /// stay on disk until they are sent (see `picture_stays_on_disk`).
     pub data: discord::model::UploadData,
     pub size: u64,
     pub is_image: bool,
@@ -493,6 +493,22 @@ pub struct PendingUpload {
 }
 
 impl PendingUpload {
+    /// This picture, to show at about `size` points (`None`: it isn't one).
+    /// Its own address, `uri`, shows it whole.
+    pub fn preview(&self, ctx: &egui::Context, size: egui::Vec2) -> Option<egui::ImageSource<'static>> {
+        match &self.data {
+            _ if !self.is_image => None,
+            discord::model::UploadData::Memory(bytes) => {
+                let bytes = egui::load::Bytes::Shared(bytes.clone());
+                ctx.include_bytes(self.uri.clone(), bytes.clone());
+                // (With its bytes, egui knows a GIF whatever its name.)
+                Some(egui::ImageSource::Bytes { uri: self.uri.clone().into(), bytes })
+            }
+            discord::model::UploadData::Disk(_) => Some(egui::ImageSource::Uri(crate::net_images::fitted(ctx, &self.uri, size).into())),
+            discord::model::UploadData::Temporary(_) => None,
+        }
+    }
+
     /// The file as it is sent (the data is shared, not copied).
     pub fn to_upload(&self) -> discord::model::Upload {
         discord::model::Upload {
@@ -1443,6 +1459,16 @@ fn is_image_name(name: &str) -> bool {
     [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"].iter().any(|e| n.ends_with(e))
 }
 
+/// Whether an attached picture is left on disk until it's sent, with only its
+/// preview in memory. Not a small one, which costs little; not a GIF, whose
+/// preview plays from its bytes; and not one in the temporary folder, where
+/// the app it was dragged from may delete it before it's sent.
+fn picture_stays_on_disk(path: &std::path::Path, size: u64) -> bool {
+    const SMALL: u64 = 1 << 20;
+    let gif = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+    size > SMALL && !gif && !path.starts_with(std::env::temp_dir())
+}
+
 /// Your status as it was before changes still on their way to Discord.
 pub struct StatusUndo {
     status: String,
@@ -1791,9 +1817,14 @@ impl RustCord {
         }
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let uri = format!("bytes://upload/{n}/{name}");
+        let is_image = is_image_name(&name);
+        if let (true, discord::model::UploadData::Disk(path)) = (is_image, &data) {
+            crate::net_images::attach_picture(&uri, path.clone(), size);
+        }
         list.push(PendingUpload {
-            uri: format!("bytes://upload/{n}/{name}"),
-            is_image: is_image_name(&name),
+            uri,
+            is_image,
             spoiler: name.starts_with("SPOILER_"),
             name: name.trim_start_matches("SPOILER_").to_owned(),
             description: String::new(),
@@ -1827,14 +1858,20 @@ impl RustCord {
 
     pub fn add_upload_paths(&mut self, channel: Id, paths: Vec<PathBuf>) {
         for path in paths {
+            // (Nothing is read for a file that wouldn't be taken; `add_upload`
+            // says why, once.)
+            if !self.may_attach(channel) || self.uploads.get(&channel).is_some_and(|list| list.len() >= MAX_UPLOADS) {
+                self.add_upload(channel, String::new(), discord::model::UploadData::Disk(path), 0);
+                return;
+            }
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-            // Pictures are read for their preview; anything else is read
-            // while it's sent.
-            let read = if is_image_name(&name) {
-                std::fs::read(&path).map(|b| (b.len() as u64, discord::model::UploadData::Memory(b.into())))
-            } else {
-                std::fs::metadata(&path).map(|m| (m.len(), discord::model::UploadData::Disk(path.clone())))
-            };
+            let read = std::fs::metadata(&path).and_then(|m| {
+                if is_image_name(&name) && !picture_stays_on_disk(&path, m.len()) {
+                    std::fs::read(&path).map(|b| (b.len() as u64, discord::model::UploadData::Memory(b.into())))
+                } else {
+                    Ok((m.len(), discord::model::UploadData::Disk(path.clone())))
+                }
+            });
             match read {
                 Ok((size, data)) => self.add_upload(channel, name, data, size),
                 Err(e) => self.toast(crate::i18n::trf("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]), true),
@@ -1849,10 +1886,12 @@ impl RustCord {
         }
     }
 
-    /// Every file waiting in `channel` goes (a new forum post made or given up).
+    /// Every file waiting in `channel` goes (sent, or a new forum post made or
+    /// given up), and its preview with it: egui keeps a picture's bytes until
+    /// it's told to forget them.
     pub fn drop_uploads(&mut self, channel: Id) {
         for u in self.uploads.remove(&channel).into_iter().flatten() {
-            self.ctx.forget_image(&u.uri);
+            crate::net_images::detach_picture(&self.ctx, &u.uri);
         }
     }
 
@@ -1860,7 +1899,7 @@ impl RustCord {
         if let Some(list) = self.uploads.get_mut(&channel) {
             if index < list.len() {
                 let u = list.remove(index);
-                self.ctx.forget_image(&u.uri);
+                crate::net_images::detach_picture(&self.ctx, &u.uri);
             }
         }
     }
@@ -2639,6 +2678,15 @@ mod tests {
         }
     }
     use serde_json::json;
+
+    #[test]
+    fn big_pictures_stay_on_disk_until_sent() {
+        let on_disk = |path: &str, size| super::picture_stays_on_disk(std::path::Path::new(path), size);
+        assert!(on_disk("pictures/holiday.JPG", 10 << 20));
+        assert!(!on_disk("pictures/icon.png", 20 << 10));
+        assert!(!on_disk("pictures/dance.GIF", 10 << 20));
+        assert!(!super::picture_stays_on_disk(&std::env::temp_dir().join("dragged.png"), 10 << 20));
+    }
 
     #[test]
     fn typing_animation_keeps_keyboard_zoom() {

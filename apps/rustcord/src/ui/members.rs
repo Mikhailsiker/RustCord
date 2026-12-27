@@ -100,8 +100,9 @@ impl RustCord {
                         // "Bot Developer — 1": 14 px medium, 16 px in.
                         ui.add_space(20.0);
                         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
-                        let p = ui.painter_at(r.with_max_x(r.right() - 8.0));
-                        p.text(pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, format!("{} — {}", role_name(id), count), crate::style::medium(14.0), t.channel_default);
+                        // (A long role name ends in an ellipsis, as on Discord.)
+                        let g = super::media_viewer::elided(ui, &format!("{} — {}", role_name(id), count), crate::style::medium(14.0), t.channel_default, r.width() - 24.0);
+                        ui.painter().galley(pos2(r.left() + 16.0, r.center().y - g.size().y / 2.0), g, t.channel_default);
                         ui.add_space(4.0);
                     }
                     Some(ListItem::Member { user, nick, roles: member_roles, presence, boosting_since, .. }) => {
@@ -335,6 +336,11 @@ impl RustCord {
         let loading = older_state == Some(OlderThreads::Loading);
         let (mut open, mut create) = (None, false);
         let mut thread_menu = None;
+        // Discord: 35 % of the window's width, between 480 and 600, and at most
+        // 80 % of its height (56: the header above the list).
+        let screen = ctx.screen_rect();
+        let w = (screen.width() * 0.35).clamp(480.0, 600.0);
+        let max_h = (screen.height() * 0.8 - 56.0).max(120.0);
         let area = egui::Area::new(egui::Id::new("threads_popout"))
             .order(Order::Foreground)
             .pivot(Align2::RIGHT_TOP)
@@ -344,10 +350,10 @@ impl RustCord {
                 Frame::none()
                     .fill(t.bg_floating)
                     .rounding(8.0)
-                    .stroke(Stroke::new(1.0_f32, t.border_subtle))
+                    .stroke(popout_ring(&t))
                     .shadow(POPOUT_SHADOW)
                     .show(ui, |ui| {
-                        ui.set_width(440.0);
+                        ui.set_width(w);
                         Frame::none().inner_margin(Margin::symmetric(16.0, 12.0)).show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(icon::THREADS).font(icon_font(16.0)).color(t.interactive_normal));
@@ -358,9 +364,10 @@ impl RustCord {
                             });
                         });
                         ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, t.border_subtle));
-                        crate::ui::scroll::vertical().max_height(420.0).show(ui, |ui| {
+                        // (min_scrolled_height: as for the pins below.)
+                        crate::ui::scroll::vertical().max_height(max_h).min_scrolled_height(max_h).show(ui, |ui| {
                             Frame::none().inner_margin(12.0).show(ui, |ui| {
-                                ui.set_width(416.0);
+                                ui.set_width(w - 24.0);
                                 if joined.is_empty() && others.is_empty() && older.is_empty() {
                                     ui.add_space(24.0);
                                     ui.vertical_centered(|ui| {
@@ -488,11 +495,10 @@ impl RustCord {
             .constrain(true)
             .show(ctx, |ui| {
                 Frame::none()
-                    .fill(t.bg_floating)
+                    .fill(t.surface_high)
                     .rounding(8.0)
-                    // Discord: no border, a ring of white at 8 %.
-                    .stroke(Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)))
-                    .shadow(egui::epaint::Shadow { offset: vec2(0.0, 12.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(61) })
+                    .stroke(popout_ring(&t))
+                    .shadow(POPOUT_SHADOW)
                     .show(ui, |ui| {
                         ui.set_width(PINS_W);
                         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -504,15 +510,16 @@ impl RustCord {
                                 ui.label(bold(crate::i18n::tr("Pinned Messages")).size(20.0).color(t.header_primary));
                             });
                         });
+                        ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, t.border_subtle));
                         match &result {
                             None => {
                                 // Stand-in messages until the pins arrive.
-                                Frame::none().inner_margin(Margin { left: 8.0, right: 8.0, top: 0.0, bottom: 8.0 }).show(ui, |ui| {
+                                Frame::none().inner_margin(Margin::same(8.0)).show(ui, |ui| {
                                     super::chat_placeholder::message_block(ui, ch.0, 320.0_f32.min(max_h), t.text_normal);
                                 });
                             }
                             Some(Err(e)) => {
-                                Frame::none().inner_margin(Margin { left: 16.0, right: 16.0, top: 0.0, bottom: 16.0 }).show(ui, |ui| {
+                                Frame::none().inner_margin(Margin::same(16.0)).show(ui, |ui| {
                                     ui.add(egui::Label::new(RichText::new(e).size(14.0).color(t.danger)).wrap());
                                 });
                             }
@@ -595,7 +602,7 @@ impl RustCord {
     fn pin_card(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<super::chat::UiAction>) -> Rect {
         let t = &self.theme;
         Frame::none()
-            .fill(t.surface_high)
+            .fill(t.bg_floating)
             .rounding(8.0)
             .stroke(Stroke::new(1.0_f32, t.border_subtle))
             .inner_margin(16.0)
@@ -716,7 +723,7 @@ impl RustCord {
         let screen = ctx.screen_rect();
         let dim = egui::Area::new(egui::Id::new("pin_confirm_dim")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             let (_, r) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(170));
+            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(crate::style::scrim(ui.ctx())));
             r.clicked()
         });
         // Above the pins popout it may have been opened from.
@@ -725,7 +732,7 @@ impl RustCord {
             Frame::none()
                 .fill(t.surface_high)
                 .rounding(12.0)
-                .stroke(Stroke::new(1.0_f32, t.border_subtle))
+                .stroke(Stroke::new(1.0_f32, t.toast.border))
                 .shadow(POPOUT_SHADOW)
                 .show(ui, |ui| {
                     ui.set_width(W);
@@ -944,9 +951,15 @@ impl RustCord {
                     }
                     Some(Ok((_, hits))) => {
                         let mut last_channel = None;
+                        // Discord: 8 px under a channel's name and between its
+                        // results, 24 between channels (less the layout's own gap).
+                        let gap = ui.spacing().item_spacing.y;
                         for m in hits {
                             // One heading per run of results from the same channel, as on Discord.
                             if last_channel != Some(m.channel_id) {
+                                if last_channel.is_some() {
+                                    ui.add_space(16.0);
+                                }
                                 last_channel = Some(m.channel_id);
                                 let channel = self
                                     .store
@@ -956,6 +969,7 @@ impl RustCord {
                                     .map(|c| if c.guild_id.is_some() { format!("# {}", Store::channel_label(c)) } else { self.store.label(c) })
                                     .unwrap_or_default();
                                 ui.label(bold(channel).size(12.0).color(t.channel_default));
+                                ui.add_space(8.0 - gap);
                             }
                             let r = self.message_card(ui, m, &mut actions);
                             if ui.rect_contains_pointer(r.rect) && ui.input(|i| i.pointer.secondary_clicked()) {
@@ -965,7 +979,7 @@ impl RustCord {
                             if jump_pill(ui, &t, r.rect, ("search_hit", m.id.0)) {
                                 goto = Some((m.channel_id, m.id));
                             }
-                            ui.add_space(10.0);
+                            ui.add_space(8.0 - gap);
                         }
                     }
                 }
@@ -1394,6 +1408,12 @@ fn centred_text(ui: &mut Ui, text: &str, font: FontId, color: Color32, line_heig
     let galley = ui.fonts(|f| f.layout_job(job));
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), galley.size().y), Sense::hover());
     ui.painter().galley(pos2(r.center().x, r.top()), galley, color);
+}
+
+/// The 1 px ring round Discord's header popouts (--shadow-border), which have
+/// no border: white at 8 %, black in Light.
+pub(super) fn popout_ring(t: &crate::style::Theme) -> Stroke {
+    Stroke::new(1.0_f32, if t.light { Color32::from_black_alpha(20) } else { crate::style::rgba(255, 255, 255, 20) })
 }
 
 /// The pins popout with nothing pinned: a picture, Discord's line, and its

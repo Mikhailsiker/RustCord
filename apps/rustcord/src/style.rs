@@ -31,6 +31,8 @@ pub struct Theme {
     pub channel_default: Color32,
     /// Hairline borders (--border-subtle).
     pub border_subtle: Color32,
+    /// --scrollbar-auto-thumb.
+    pub scrollbar: Color32,
     /// Popouts / floating user panel (--background-surface-high).
     pub surface_high: Color32,
     /// Discord's positive notice bar: background and text
@@ -63,6 +65,33 @@ pub struct Theme {
     pub controls: Controls,
     /// Toast colours (Discord's design system toast).
     pub toast: ToastColors,
+    /// Colours of the chat that differ by theme.
+    pub chat: ChatColors,
+}
+
+/// The chat's own share of Discord's tokens: --chat-text-muted,
+/// --mention-foreground, --reaction-text-reacted-default,
+/// --icon-feedback-warning (a mention's bar) and --spine-default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChatColors {
+    pub muted: Color32,
+    pub mention: Color32,
+    pub reacted: Color32,
+    pub warning: Color32,
+    pub spine: Color32,
+}
+
+impl ChatColors {
+    fn for_theme(name: &str) -> Self {
+        let [muted, mention, reacted, warning, spine] = match name {
+            "light" => [0x70717a, 0x2e3c88, 0x273478, 0x945300, 0xc5c6ca],
+            "ash" => [0x9d9ea5, 0xcdd7ff, 0xdfe4ff, 0xfcb529, 0x595a63],
+            "onyx" => [0x73747d, 0x8ca0fd, 0x9aadff, 0xce8100, 0x383940],
+            _ => [0x81828a, 0xa9bbff, 0xb9c8ff, 0xea9800, 0x474851],
+        }
+        .map(rgb);
+        Self { muted, mention, reacted, warning, spine }
+    }
 }
 
 /// What a toast is painted with ([`crate::ui::toast`]): Discord's
@@ -142,6 +171,8 @@ pub struct Controls {
     pub critical_text: Color32,
     /// --text-brand, for Discord's own brand colour (see `brand_shade`).
     pub brand_text: Color32,
+    /// The fill of text fields and dropdowns (--input-background-default).
+    pub field: Color32,
 }
 
 /// Discord's code-block colours (its highlight.js theme, --text-code-*).
@@ -180,10 +211,10 @@ impl Syntax {
             deletion: rgb(v[11]),
         };
         match name {
-            "ash" => s([0xfdfdff, 0xfecac9, 0xfec5f1, 0xc9d4ff, 0xbcd8ff, 0xfecf83, 0xfbcdb7, 0xade3bd, 0xfecf83, 0xc2c2c9, 0xb0e5c0, 0xfecac9]),
-            "onyx" => s([0xd3d4d9, 0xfa9694, 0xff84df, 0x9aacfe, 0x82b4f6, 0xe4a65d, 0xe8a17c, 0x7fc094, 0xe4a65d, 0xa0a1a9, 0x82c296, 0xfa9694]),
-            "light" => s([0x282630, 0x7b1926, 0x711a5e, 0x303783, 0x0d3e7f, 0x63330f, 0x6d2a10, 0x0b4a2a, 0x63330f, 0x4d4c57, 0x0a4427, 0x731623]),
-            _ => s([0xe8e8ec, 0xffadaa, 0xffa5e9, 0xb1c0ff, 0x9dc6fa, 0xf6b463, 0xf2b696, 0x93d0a6, 0xf6b463, 0xaeaeb6, 0x98d4aa, 0xffadaa]),
+            "ash" => s([0xffffff, 0xffbdb9, 0xffb6ed, 0xbccaff, 0xabcfff, 0xffc252, 0xfcc0a1, 0x96dda9, 0xffc252, 0xb3b3b9, 0x99e0ad, 0xffbdb9]),
+            "onyx" => s([0xc9cace, 0xf67774, 0xff59d5, 0x8195fb, 0x5ea0f1, 0xdc8d00, 0xe18752, 0x57af74, 0xdc8d00, 0x888991, 0x5bb277, 0xf67774]),
+            "light" => s([0x36373e, 0xa9232e, 0x9b277e, 0x404eb1, 0x0158ab, 0x884800, 0x963b03, 0x006734, 0x884800, 0x696a73, 0x005f30, 0x9e1f2a]),
+            _ => s([0xe4e4e6, 0xff9691, 0xff8be2, 0x9db0ff, 0x82b7f8, 0xf49f00, 0xefa275, 0x73c48b, 0xf49f00, 0x999aa1, 0x7ac991, 0xff9691]),
         }
     }
 }
@@ -395,9 +426,9 @@ pub const fn rgb(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
 
-/// The shadow under popouts, menus and dialogs: 8 px down, 24 px blur, 55 %
-/// black.
-pub const POPOUT_SHADOW: egui::epaint::Shadow = egui::epaint::Shadow { offset: egui::vec2(0.0, 8.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(140) };
+/// The shadow under popouts, menus and dialogs (--shadow-high in the dark
+/// themes): 12 px down, 24 px blur, 24 % black.
+pub const POPOUT_SHADOW: egui::epaint::Shadow = egui::epaint::Shadow { offset: egui::vec2(0.0, 12.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(61) };
 
 /// Discord's brand colour (--brand-500): the accent of the built-in themes,
 /// and the colour Discord's other brand shades were made for.
@@ -451,10 +482,10 @@ fn modc(a: f32) -> Color32 {
     rgba(151, 151, 159, (a * 255.0).round() as u8)
 }
 
-/// Discord's dark themes. Values are Discord's own design tokens (taken from
-/// its web client CSS): "ash" = .theme-dark, "dark" = .theme-darker,
-/// "onyx" = .theme-midnight.
-pub const PRESETS: &[(&str, &str)] = &[("dark", "Dark"), ("ash", "Ash"), ("onyx", "Onyx")];
+/// Discord's themes, in the order its settings show them. Values are Discord's
+/// own design tokens (taken from its web client CSS): "light" = .theme-light,
+/// "ash" = .theme-dark, "dark" = .theme-darker, "onyx" = .theme-midnight.
+pub const PRESETS: &[(&str, &str)] = &[("light", "Light"), ("ash", "Ash"), ("dark", "Dark"), ("onyx", "Onyx")];
 
 struct Tokens {
     lowest: u32,
@@ -482,17 +513,23 @@ struct Tokens {
     border_normal: f32,
     positive_icon: u32,
     toast_tint: f32,
+    /// --border-subtle's opacity, --scrollbar-auto-thumb and the black of
+    /// --input-background-default (0-255).
+    border_subtle: f32,
+    scrollbar: u32,
+    field: u8,
 }
 
 fn tokens(name: &str) -> Tokens {
     match name {
-        // Discord's .theme-light (used by the light Nitro presets).
+        // (The light Nitro presets use this one too.)
         "light" => Tokens {
             lowest: 0xf3f3f4, lower: 0xfbfbfb, low: 0xfbfbfb, surface_high: 0xffffff, surface_higher: 0xffffff,
-            chat_input: 0xf7f7f8, text_default: 0x2e2e34, text_muted: 0x6d6f78, text_strong: 0x28282d,
-            channels: 0x666872, interactive: 0x595a63, link: 0x006dd4, mod_normal: 0.16, mod_strong: 0.24, notice_bg: 0xc8ffd8, notice_text: 0x00461f,
+            chat_input: 0xffffff, text_default: 0x2e2e34, text_muted: 0x6c6d76, text_strong: 0x28282d,
+            channels: 0x666770, interactive: 0x595a63, link: 0x006dd4, mod_normal: 0.16, mod_strong: 0.24, notice_bg: 0xc8ffd8, notice_text: 0x00461f,
             control_border: 0.2, critical_text: 0xb92733, brand_text: 0x525fe0,
             surface_highest: 0xffffff, border_normal: 0.4, positive_icon: 0x01713a, toast_tint: 0.12,
+            border_subtle: 0.28, scrollbar: 0x8f9097, field: 5,
         },
         "ash" => Tokens {
             lowest: 0x2c2d32, lower: 0x323339, low: 0x36373e, surface_high: 0x393a41, surface_higher: 0x3c3d45,
@@ -500,6 +537,7 @@ fn tokens(name: &str) -> Tokens {
             channels: 0x999aa1, interactive: 0xc5c6ca, link: 0x76aff6, mod_normal: 0.16, mod_strong: 0.2, notice_bg: 0x00431e, notice_text: 0xc1fcd1,
             control_border: 0.04, critical_text: 0xffa09b, brand_text: 0x94a8ff,
             surface_highest: 0x3f4048, border_normal: 0.2, positive_icon: 0x7ecb94, toast_tint: 0.2,
+            border_subtle: 0.12, scrollbar: 0x7d7e87, field: 20,
         },
         "onyx" => Tokens {
             lowest: 0x000000, lower: 0x000000, low: 0x000000, surface_high: 0x0a0a0c, surface_higher: 0x121214,
@@ -507,6 +545,7 @@ fn tokens(name: &str) -> Tokens {
             channels: 0x7a7b83, interactive: 0x96979e, link: 0x2781e7, mod_normal: 0.2, mod_strong: 0.24, notice_bg: 0x001002, notice_text: 0x7ecb94,
             control_border: 0.16, critical_text: 0xeb5f5e, brand_text: 0x6374f4,
             surface_highest: 0x17181b, border_normal: 0.24, positive_icon: 0x41a063, toast_tint: 0.12,
+            border_subtle: 0.2, scrollbar: 0x595a63, field: 31,
         },
         _ => Tokens {
             lowest: 0x121214, lower: 0x1a1a1e, low: 0x202024, surface_high: 0x242429, surface_higher: 0x28282d,
@@ -514,6 +553,7 @@ fn tokens(name: &str) -> Tokens {
             channels: 0x81828a, interactive: 0xabacb2, link: 0x4d96ee, mod_normal: 0.16, mod_strong: 0.2, notice_bg: 0x002b0e, notice_text: 0x99e0ad,
             control_border: 0.04, critical_text: 0xf87e7a, brand_text: 0x798df9,
             surface_highest: 0x2c2d32, border_normal: 0.2, positive_icon: 0x5eb479, toast_tint: 0.12,
+            border_subtle: 0.12, scrollbar: 0x666770, field: 31,
         },
     }
 }
@@ -534,9 +574,11 @@ impl Theme {
             bg_tertiary: rgb(k.lowest),
             bg_floating: rgb(k.surface_higher),
             bg_hover: modc(0.12),
-            bg_selected: modc(k.mod_normal),
-            bg_message_hover: modc(0.06),
-            bg_mentioned: rgba(240, 177, 50, 26),
+            // (--interactive-background-selected.)
+            bg_selected: modc(k.mod_strong),
+            // (--message-background-hover, --message-mentioned-background-default.)
+            bg_message_hover: modc(0.12),
+            bg_mentioned: rgba(248, 163, 0, 20),
             input_bg: rgb(k.chat_input),
             text_normal: rgb(k.text_default),
             text_muted: rgb(k.text_muted),
@@ -545,12 +587,13 @@ impl Theme {
             interactive_normal: rgb(k.interactive),
             interactive_hover: rgb(k.text_strong),
             interactive_active: rgb(k.text_strong),
-            interactive_muted: modc(k.mod_strong + 0.15),
+            interactive_muted: rgb(if name == "light" { 0xc9cace } else { 0x4f505a }),
             text_link: rgb(k.link),
             accent: BRAND,
             danger: rgb(0xf23f43),
             channel_default: rgb(k.channels),
-            border_subtle: modc(0.12),
+            border_subtle: modc(k.border_subtle),
+            scrollbar: rgb(k.scrollbar),
             surface_high: rgb(k.surface_high),
             notice_positive: (rgb(k.notice_bg), rgb(k.notice_text)),
             gradient: None,
@@ -563,7 +606,8 @@ impl Theme {
             bg_message: Color32::TRANSPARENT,
             card: None,
             syntax: Syntax::for_theme(name),
-            controls: Controls { hover: modc(k.mod_normal), active: modc(k.mod_strong), border: modc(k.control_border), critical_text: rgb(k.critical_text), brand_text: rgb(k.brand_text) },
+            chat: ChatColors::for_theme(name),
+            controls: Controls { hover: modc(k.mod_normal), active: modc(k.mod_strong), border: modc(k.control_border), critical_text: rgb(k.critical_text), brand_text: rgb(k.brand_text), field: Color32::from_black_alpha(k.field) },
             toast: ToastColors {
                 surface: rgb(k.surface_highest),
                 border: modc(k.border_normal),
@@ -575,8 +619,7 @@ impl Theme {
                 tint_alpha: k.toast_tint,
                 positive_border: rgb(0x34995b),
                 critical_border: rgb(0xe24d50),
-                // (--green-360, --green-400 in Light.)
-                status_positive: rgb(if name == "light" { 0x24934e } else { 0x23a55a }),
+                status_positive: rgb(if name == "light" { 0x269153 } else { 0x3d9e60 }),
                 shadow: if name == "light" {
                     egui::epaint::Shadow { offset: egui::vec2(0.0, 12.0), blur: 36.0, spread: 0.0, color: Color32::from_black_alpha(31) }
                 } else {
@@ -586,14 +629,10 @@ impl Theme {
         }
     }
 
-    /// Discord's scrollbar thumb (--scrollbar-auto-thumb: hsl(234 4.7% 42%),
-    /// mixed toward a client theme's base like the surfaces are).
+    /// Discord's scrollbar thumb (mixed toward a client theme's base like
+    /// the surfaces are).
     pub fn scrollbar_thumb(&self) -> Color32 {
-        let thumb = rgb(0x66676f);
-        match self.gradient {
-            Some(_) => thumb.lerp_to_gamma(self.bg_tertiary, 0.4),
-            None => thumb,
-        }
+        self.scrollbar
     }
 
     /// Whether surfaces are laid over something drawn behind them: a client
@@ -611,7 +650,7 @@ impl Theme {
 
     /// A brand button while hovered (Discord's --brand-560).
     pub fn accent_hover(&self) -> Color32 {
-        self.brand_shade(rgb(0x4752c4))
+        self.brand_shade(rgb(0x4654c0))
     }
 
     /// Discord's solid brand buttons in its newer screens (--control-brand-*):
@@ -627,7 +666,7 @@ impl Theme {
 
     /// Brand-coloured text (--brand-360).
     pub fn accent_text(&self) -> Color32 {
-        self.brand_shade(rgb(0x949cf7))
+        self.brand_shade(rgb(0x8ca0fd))
     }
 
     /// The accent at alpha `a`, blended like CSS `rgba()` (Discord's tinted
@@ -660,6 +699,7 @@ impl Theme {
         self.bg_floating = surf(self.bg_floating);
         self.input_bg = surf(self.input_bg);
         self.surface_high = surf(self.surface_high);
+        self.scrollbar = surf(self.scrollbar);
         self.toast.surface = surf(self.toast.surface);
         self.toast.positive = txt(self.toast.positive);
         self.toast.critical = txt(self.toast.critical);
@@ -669,6 +709,27 @@ impl Theme {
         self.header_secondary = txt(self.header_secondary);
         self.interactive_normal = txt(self.interactive_normal);
         self.channel_default = txt(self.channel_default);
+        self.interactive_muted = txt(self.interactive_muted);
+        for c in [&mut self.chat.muted, &mut self.chat.mention, &mut self.chat.reacted, &mut self.chat.warning, &mut self.chat.spine] {
+            *c = txt(*c);
+        }
+        let s = &mut self.syntax;
+        for c in [
+            &mut s.code,
+            &mut s.keyword,
+            &mut s.r#type,
+            &mut s.title,
+            &mut s.attribute,
+            &mut s.decorator,
+            &mut s.number,
+            &mut s.string,
+            &mut s.builtin,
+            &mut s.comment,
+            &mut s.addition,
+            &mut s.deletion,
+        ] {
+            *c = txt(*c);
+        }
         self.text_mix = Some((text, text_mix / (100.0 + text_mix)));
         self
     }
@@ -712,6 +773,7 @@ impl Theme {
             &mut self.channel_default,
             &mut self.border_subtle,
             &mut self.surface_high,
+            &mut self.scrollbar,
             &mut self.bg_message,
             &mut self.toast.surface,
             &mut self.toast.positive,
@@ -721,6 +783,11 @@ impl Theme {
             &mut self.toast.positive_border,
             &mut self.toast.critical_border,
             &mut self.toast.status_positive,
+            &mut self.chat.muted,
+            &mut self.chat.mention,
+            &mut self.chat.reacted,
+            &mut self.chat.warning,
+            &mut self.chat.spine,
         ] {
             f(c);
         }
@@ -752,7 +819,10 @@ impl Theme {
         self.header_secondary = soft;
         self.interactive_normal = soft;
         self.channel_default = soft;
+        self.chat.muted = soft;
+        self.chat.spine = soft;
         self.border_subtle = border;
+        self.toast.border = border;
         self
     }
 
@@ -1877,6 +1947,12 @@ pub fn medium(size: f32) -> egui::FontId {
     egui::FontId::new(size, FontFamily::Name(MEDIUM.into()))
 }
 
+/// How dark the app gets behind a dialog, for [`backdrop`] (Discord's
+/// --background-scrim: 72 % black, 52 % in Light).
+pub fn scrim(ctx: &egui::Context) -> u8 {
+    if ctx.style().visuals.dark_mode { 184 } else { 133 }
+}
+
 /// The dimmed app behind a dialog, in an area of its own at `order`. It takes
 /// the pointer, so a click off the dialog stops here; the response says
 /// whether there was one.
@@ -2119,10 +2195,10 @@ mod tests {
         use super::rgb;
         let t = super::Theme::default();
         assert_eq!(t.accent, rgb(0x5865f2));
-        assert_eq!(t.accent_hover(), rgb(0x4752c4));
+        assert_eq!(t.accent_hover(), rgb(0x4654c0));
         assert_eq!(t.accent_fills(), [rgb(0x5865f2), rgb(0x4452bb), rgb(0x3a48a3)]);
         assert_eq!(t.accent_light(), rgb(0x7487f8));
-        assert_eq!(t.accent_text(), rgb(0x949cf7));
+        assert_eq!(t.accent_text(), rgb(0x8ca0fd));
         assert_eq!(t.brand_shade(rgb(0xb9c8ff)), rgb(0xb9c8ff));
         for a in [26, 40, 61, 255] {
             assert_eq!(t.accent_alpha(a), super::rgba(88, 101, 242, a));

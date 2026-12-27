@@ -177,7 +177,7 @@ impl RustCord {
         let screen = ctx.screen_rect();
         egui::Area::new(egui::Id::new("invite_dim")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             let (_, r) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(178));
+            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(crate::style::scrim(ui.ctx())));
             if r.clicked() && frame_nr > m.opened_frame + 1 {
                 close = true;
             }
@@ -229,7 +229,10 @@ impl RustCord {
             if let Some(c) = &channel {
                 let glyph = super::channel_icon(c.kind);
                 p.text(pos2(lead.right() + 14.0, sub_y), Align2::CENTER_CENTER, glyph, icon_font(16.0), t.interactive_normal);
-                line(&p, pos2(lead.right() + 24.0, sub_y), Align2::LEFT_CENTER, &self.store.label(c), FontId::proportional(16.0), t.interactive_normal, (rect.right() - PAD - lead.right() - 24.0).max(40.0));
+                // (Drawn as the channel list draws it: its "┃" and "」" separators too.)
+                let (label, font) = (self.store.label(c), FontId::proportional(16.0));
+                let shown = super::elide_text_emoji(ui, &label, &font, (rect.right() - PAD - lead.right() - 24.0).max(40.0));
+                super::paint_text_emoji(ui, &p, pos2(lead.right() + 24.0, sub_y), &shown, font, t.interactive_normal);
             }
 
             // Search.

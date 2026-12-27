@@ -254,9 +254,14 @@ pub(super) fn code_job(t: &crate::style::Theme, lang: &str, code: &str, line_hei
     job
 }
 
-/// Discord's code background: its blurple at 12 %.
-fn code_fill() -> Color32 {
-    crate::style::rgba(130, 142, 236, 32)
+/// Discord's code background (--background-code): its blurple at 8 %, 4 % in
+/// Light; a client theme mixes 5 % white into it.
+fn code_fill(t: &crate::style::Theme) -> Color32 {
+    if t.gradient.is_some() {
+        crate::style::rgba(130, 142, 236, 32)
+    } else {
+        t.accent_alpha(if t.light { 10 } else { 20 })
+    }
 }
 
 /// Discord's system messages (joins, pins, boosts, thread and poll notices):
@@ -532,6 +537,9 @@ const COMPOSER_TEXT_MIN: f32 = 120.0;
 
 /// A mention pill's padding left and right of its name (Discord's `0 2px`).
 const PILL_PAD: f32 = 2.0;
+/// Inline code's border and padding on each side (Discord's 1 px and 0.2 em
+/// of its 85 % text).
+const CODE_PAD: f32 = 3.7;
 
 /// The mention pills in message-box text (see [`super::mentions::pill_spans`]),
 /// less any with an edge inside one of the `emoji`.
@@ -608,7 +616,7 @@ pub(super) fn pill_colors(t: &crate::style::Theme, color: u32) -> (Color32, Colo
         let c = Color32::from_rgb((color >> 16) as u8, (color >> 8) as u8, color as u8);
         return (c, a(c, 0.1));
     }
-    let fg = t.brand_shade(if t.gradient.is_some() { Color32::from_rgb(187, 200, 255) } else { Color32::from_rgb(169, 187, 255) });
+    let fg = t.brand_shade(if t.gradient.is_some() { Color32::from_rgb(187, 200, 255) } else { t.chat.mention });
     (fg, a(t.accent, 0.24))
 }
 
@@ -1207,7 +1215,7 @@ fn message_hovered(ui: &Ui, id: Id) -> bool {
 /// gradient, sliding while hovered).
 #[allow(clippy::too_many_arguments)]
 fn role_chip(ui: &mut Ui, t: &crate::style::Theme, glyph: Option<&str>, text: String, size: f32, role: Option<Color32>, gradient: Option<super::role_style::RoleGradient>, interactive: bool) -> Response {
-    let fg = role.unwrap_or_else(|| t.brand_shade(if t.gradient.is_some() { Color32::from_rgb(187, 200, 255) } else { Color32::from_rgb(169, 187, 255) }));
+    let fg = role.unwrap_or_else(|| t.brand_shade(if t.gradient.is_some() { Color32::from_rgb(187, 200, 255) } else { t.chat.mention }));
     let font = crate::style::medium(size);
     let galley = ui.painter().layout_no_wrap(text.clone(), font.clone(), fg);
     // A channel's name is drawn as the channel list draws it: its emoji as
@@ -1257,7 +1265,7 @@ enum LinkPiece {
 /// A channel or message link as Discord draws one: a mention whose pieces
 /// (where it is, then what) are parted by a small chevron.
 fn link_chip(ui: &mut Ui, t: &crate::style::Theme, pieces: &[LinkPiece], size: f32) -> Response {
-    let fg = t.brand_shade(if t.gradient.is_some() { Color32::from_rgb(187, 200, 255) } else { Color32::from_rgb(169, 187, 255) });
+    let fg = t.brand_shade(if t.gradient.is_some() { Color32::from_rgb(187, 200, 255) } else { t.chat.mention });
     let font = crate::style::medium(size);
     let italic = FontId::new(size, crate::style::markup_family(false, true));
     let measure = |s: &str, f: &FontId| super::paint_text_emoji(ui, &ui.painter().with_clip_rect(Rect::NOTHING), Pos2::ZERO, s, f.clone(), fg).width();
@@ -1315,7 +1323,7 @@ fn link_chip(ui: &mut Ui, t: &crate::style::Theme, pieces: &[LinkPiece], size: f
 /// on hover. (Discord opens the game's page on a click, which RustCord
 /// doesn't have.)
 fn game_chip(ui: &mut Ui, t: &crate::style::Theme, name: &str, icon: Option<String>, size: f32) -> Response {
-    let fg = t.brand_shade(if t.gradient.is_some() { Color32::from_rgb(187, 200, 255) } else { Color32::from_rgb(169, 187, 255) });
+    let fg = t.brand_shade(if t.gradient.is_some() { Color32::from_rgb(187, 200, 255) } else { t.chat.mention });
     let galley = ui.painter().layout_no_wrap(name.to_string(), crate::style::medium(size), fg);
     let h = if size < text_px() { galley.size().y.min((size * 9.0 / 7.0).round()) } else { galley.size().y };
     let (rect, resp) = ui.allocate_exact_size(vec2(2.0 + size + 3.0 + galley.size().x + 2.0, h), Sense::hover());
@@ -1454,17 +1462,13 @@ fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::Pendin
     if u.spoiler {
         ui.painter().rect_filled(preview, 4.0, spoiler_colors(t).0);
         ui.painter().text(preview.center(), Align2::CENTER_CENTER, crate::i18n::tr("Spoiler"), bold_font(15.0), Color32::WHITE);
-    } else if let (true, discord::model::UploadData::Memory(bytes)) = (u.is_image, &u.data) {
+    } else if let Some(picture) = u.preview(ui.ctx(), preview.size()) {
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(preview)
                 .layout(Layout::centered_and_justified(egui::Direction::TopDown)),
         );
-        child.add(
-            egui::Image::from_bytes(u.uri.clone(), egui::load::Bytes::Shared(bytes.clone()))
-                .max_size(preview.size())
-                .rounding(4.0),
-        );
+        child.add(egui::Image::new(picture).max_size(preview.size()).rounding(4.0));
     } else {
         ui.painter().rect_filled(preview, 4.0, t.bg_secondary_alt);
         ui.painter().text(preview.center(), Align2::CENTER_CENTER, icon::FILE, icon_font(48.0), t.text_muted);
@@ -1607,8 +1611,7 @@ impl RustCord {
             UploadAction::Remove => self.remove_upload(ch, i),
             UploadAction::Spoiler => u.spoiler = !u.spoiler,
             UploadAction::Preview => {
-                if let discord::model::UploadData::Memory(bytes) = &u.data {
-                    ctx.include_bytes(u.uri.clone(), egui::load::Bytes::Shared(bytes.clone()));
+                if u.preview(ctx, egui::Vec2::ZERO).is_some() {
                     self.viewer = Some(crate::features::MediaView {
                         image: u.uri.clone(), link: u.uri.clone(), video: None, file: None, size: None,
                     }.into());
@@ -3844,7 +3847,9 @@ impl RustCord {
         ui.add_space(16.0);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
         let (left, right, y) = (rect.left() + 16.0, rect.right() - 14.0, rect.top() + 8.0);
-        let (text, line) = if unread { (NEW_RED, NEW_RED) } else { (t.text_muted, t.bg_hover) };
+        // (--border-subtle; --border-strong over a client theme.)
+        let hairline = if t.gradient.is_some() { crate::style::overlay(0.44) } else { t.border_subtle };
+        let (text, line) = if unread { (NEW_RED, NEW_RED) } else { (t.text_muted, hairline) };
         let galley = ui.painter().layout_no_wrap(label.to_string(), bold_font(12.0), text);
         let (w, c) = (galley.size().x, (left + right) / 2.0);
         // 1 px rows (crisp), with the label's 4 px of padding around it.
@@ -4066,7 +4071,7 @@ impl RustCord {
         let (offset, blur, alpha) = if over { (4.0, 8.0, 41) } else { (1.0, 4.0, 36) };
         let shadow = egui::epaint::Shadow { offset: vec2(0.0, offset), blur, spread: 0.0, color: Color32::from_black_alpha(alpha) };
         ui.painter().add(shadow.as_shape(bar, 8.0));
-        let edge = if over { t.border_subtle } else { t.border_subtle.gamma_multiply(0.32) };
+        let edge = if over { t.border_subtle } else { t.controls.border };
         ui.painter().rect(bar.shrink(0.5), 8.0, t.surface_high, Stroke::new(1.0_f32, edge));
 
         let mut x = bar.left() + INSET;
@@ -4100,7 +4105,7 @@ impl RustCord {
             };
             let r = ui.interact(cell, key, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             if r.is_pointer_button_down_on() {
-                ui.painter().rect_filled(cell, 6.0, t.controls.active);
+                ui.painter().rect_filled(cell, 6.0, t.bg_selected);
             } else if r.hovered() {
                 ui.painter().rect_filled(cell, 6.0, t.bg_hover);
             }
@@ -4557,10 +4562,16 @@ impl RustCord {
             super::note_media(ui, &r, if base.starts_with("bytes://") { base } else { &a.url }, &a.url);
             // Discord's "ALT" tag: the picture's description on hover.
             if let Some(alt) = a.description.as_deref().filter(|d| !d.is_empty() && super::IMAGE_ALT.load(std::sync::atomic::Ordering::Relaxed)) {
-                let chip = Rect::from_min_size(pos2(r.rect.left() + 6.0, r.rect.bottom() - 26.0), vec2(34.0, 20.0));
-                ui.painter().rect_filled(chip, 4.0, Color32::from_black_alpha(175));
-                ui.painter().text(chip.center(), Align2::CENTER_CENTER, "ALT", bold_font(12.0), Color32::WHITE);
-                ui.interact(chip, ui.id().with(("alt", a.id)), Sense::hover()).on_hover_text(alt);
+                // 14 px semibold in 7 × 8 px of padding, 4 px off the corner (12 px
+                // and 4 px at the sides on a picture too low for that).
+                let (px, pad) = if r.rect.height() < 40.0 { (12.0, vec2(4.0, 0.0)) } else { (14.0, vec2(8.0, 7.0)) };
+                let label = ui.painter().layout_no_wrap("ALT".into(), bold_font(px), Color32::WHITE);
+                let size = vec2(label.size().x, 18.0) + 2.0 * pad;
+                let chip = Rect::from_min_size(pos2(r.rect.left() + 4.5, r.rect.bottom() - 4.0 - size.y), size);
+                let tag = ui.interact(chip, ui.id().with(("alt", a.id)), Sense::hover());
+                ui.painter().rect_filled(chip, 4.0, Color32::from_black_alpha(if tag.hovered() { 204 } else { 153 }));
+                ui.painter().galley(chip.center() - label.size() / 2.0, label, Color32::WHITE);
+                tag.on_hover_text(alt);
             }
             if r.clicked() {
                 actions.push(open(a));
@@ -4695,14 +4706,13 @@ impl RustCord {
         let size = vec2(1.0 + 6.0 + 20.0 + 6.0 + ((galley.size().x + 6.0) * p.count).round() + 1.0, 30.0);
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        let grey = |a: u8| crate::style::rgba(151, 151, 159, a);
+        let t = &self.theme;
         let (mut fill, mut border, mut text_color) = if me {
-            let t = &self.theme;
-            (t.accent_alpha(61), t.accent, t.brand_shade(Color32::from_rgb(185, 200, 255)))
+            (t.accent_alpha(61), t.accent, t.brand_shade(t.chat.reacted))
         } else if resp.hovered() {
-            (grey(41), grey(10), Color32::from_rgb(251, 251, 251))
+            (t.bg_selected, t.controls.border, t.interactive_hover)
         } else {
-            (grey(31), Color32::TRANSPARENT, Color32::from_rgb(171, 172, 178))
+            (t.bg_hover, Color32::TRANSPARENT, t.interactive_normal)
         };
         let look = burst.then(|| super::super_reactions::burst_look(&r.burst_colors)).flatten();
         if let Some(look) = look {
@@ -5250,27 +5260,31 @@ impl RustCord {
         let t = &self.theme;
         let top = ui.cursor().top();
         let bg = ui.painter().add(Shape::Noop);
+        let group_spacing = f32::from_bits(super::GROUP_SPACING.load(std::sync::atomic::Ordering::Relaxed));
         // The NEW line, in the gap above the group: over the hover background,
         // under the message's toolbar (which sticks out over it).
         if new_above {
-            new_line(ui, top + 8.0);
+            new_line(ui, top + (group_spacing / 2.0).round());
         }
         // Discord: each message padded 2 px top and bottom, 17 px more above
         // a group (the trailing gap below is the list's 3 px item spacing).
         // (The 16 px is Accessibility → Space Between Message Groups.)
         let compact = super::COMPACT.load(std::sync::atomic::Ordering::Relaxed);
         let pad = if compact { 1.0 } else { 2.0 };
-        ui.add_space(if grouped { pad } else { pad + f32::from_bits(super::GROUP_SPACING.load(std::sync::atomic::Ordering::Relaxed)) });
+        ui.add_space(if grouped { pad } else { pad + group_spacing });
         // (Compact: every message has its time and name, grouped or not.)
         let grouped = grouped && !compact;
         let full_w = ui.available_width();
         let left = ui.max_rect().left();
 
         let deleted_text = m.meta.deleted && m.meta.deleted_style == DeletedStyle::Text;
-        let (color, forced) = if deleted_text || m.meta.failed {
+        let (color, forced) = if deleted_text {
             (t.danger, true)
+        } else if m.meta.failed {
+            // (--text-feedback-critical.)
+            (t.controls.critical_text, true)
         } else if m.meta.pending {
-            (t.text_muted, true)
+            (t.text_normal.gamma_multiply(0.5), true)
         } else {
             (t.text_normal, false)
         };
@@ -5340,14 +5354,17 @@ impl RustCord {
                             let target = m.message_reference.as_ref().and_then(|x| x.message_id).unwrap_or(r.id);
                             actions.push(UiAction::JumpTo { channel: m.channel_id, msg: target });
                         }
+                        hovered
                     }
                     None => {
                         ui.label(RichText::new(crate::i18n::tr("Original message was deleted")).family(crate::style::markup_family(false, true)).size(14.0).color(t.text_muted));
+                        false
                     }
                 }
             }));
             if !compact {
-                reply_spine(ui, left, row.response.rect, t.interactive_muted);
+                // (The spine lights up with the quoted line.)
+                reply_spine(ui, left, row.response.rect, if row.inner { t.interactive_normal } else { t.chat.spine });
             }
         } else if let Some((user, name)) = m.interaction_metadata.as_ref().filter(|_| matches!(m.kind, 20 | 23)).and_then(|i| Some((i.user.as_ref()?, i.name.as_deref()?))) {
             // A command's answer: Discord's "VR used /remind" above it, where a
@@ -5399,7 +5416,7 @@ impl RustCord {
                 }
             }));
             if !compact {
-                reply_spine(ui, left, row.response.rect, t.interactive_muted);
+                reply_spine(ui, left, row.response.rect, t.chat.spine);
             }
         }
 
@@ -5461,7 +5478,7 @@ impl RustCord {
                 ui.set_max_width((full_w - 72.0 - 24.0).max(100.0));
                 ui.spacing_mut().item_spacing.y = 3.0;
                 if !grouped && !system {
-                    let time = RichText::new(&*format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted);
+                    let time = RichText::new(&*format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.chat.muted);
                     let time_below = super::within_width(ui, |ui| ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         self.timed_out_icon(ui, m);
@@ -5577,26 +5594,35 @@ impl RustCord {
             }
         }
         let replying = self.reply.as_ref().is_some_and(|r| r.channel == m.channel_id && r.msg == m.id);
+        let lit = hovered || focused;
         let tint = row_tint(
             picked,
             m.meta.deleted && m.meta.deleted_style == DeletedStyle::Overlay,
             replying,
             mentions_me,
             m.is_ephemeral(),
-            hovered || focused,
+            lit,
         );
         let fill = match tint {
-            // (A reply only you see stands out in the same colour, without the bar.)
-            RowTint::Picked | RowTint::Replying | RowTint::Ephemeral => t.accent.gamma_multiply(0.12),
+            RowTint::Picked => t.accent.gamma_multiply(0.12),
+            // (--message-highlight-background-default, --brand-10a hovered.)
+            RowTint::Replying => t.accent.gamma_multiply(if lit { 0.1 } else { 0.16 }),
+            // (--brand-05a, --brand-10a hovered.)
+            RowTint::Ephemeral => t.accent.gamma_multiply(if lit { 0.1 } else { 0.05 }),
             RowTint::Deleted => t.danger.gamma_multiply(0.15),
+            // (Hovered, Discord halves the yellow in its dark themes and adds
+            // half again in Light.)
+            RowTint::Mentioned if lit => t.bg_mentioned.gamma_multiply(if t.light { 1.5 } else { 0.5 }),
             RowTint::Mentioned => t.bg_mentioned,
             RowTint::Hover => t.bg_message_hover,
             RowTint::Plain => t.bg_message,
         };
-        ui.painter().set(bg, Shape::rect_filled(rect, 0.0, fill));
-        // The left bar is only for the message you're replying to and real mentions.
-        if replying || mentions_me {
-            let bar = if replying { t.accent } else { Color32::from_rgb(0xf0, 0xb2, 0x32) };
+        // (Discord rounds the row's right corners, 4 px.)
+        ui.painter().set(bg, Shape::rect_filled(rect, Rounding { nw: 0.0, sw: 0.0, ne: 4.0, se: 4.0 }, fill));
+        // The left bar: the message you're replying to, mentions, and replies
+        // only you see.
+        if replying || mentions_me || m.is_ephemeral() {
+            let bar = if replying || !mentions_me { t.accent } else { t.chat.warning };
             ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), 0.0, bar);
         }
         if focused {
@@ -5611,7 +5637,7 @@ impl RustCord {
                     pos2(rect.left() + 36.0, top + 12.0),
                     Align2::CENTER_CENTER,
                     short_time(&m.timestamp),
-                    FontId::proportional(10.5),
+                    FontId::proportional(11.0),
                     t.text_muted,
                 );
             }
@@ -5819,7 +5845,7 @@ impl RustCord {
                     self.edited_suffix.set(true);
                     self.render_markdown(ui, m, &past.content, t.text_muted, true, actions);
                     if self.edited_suffix.take() {
-                        ui.label(RichText::new(crate::i18n::tr("(edited)")).size(10.5).color(t.text_muted));
+                        ui.label(RichText::new(crate::i18n::tr("(edited)")).size(10.0).color(t.text_muted));
                     }
                 }
             }
@@ -6357,6 +6383,7 @@ impl RustCord {
             None => lh.unwrap_or((base * 1.375).round()),
         };
         let is_quote = |b: Option<&Block>| matches!(b, Some(Block::Line { kind: LineKind::Quote, .. }));
+        let is_list = |b: Option<&Block>| matches!(b, Some(Block::Line { kind: LineKind::Bullet(_) | LineKind::Numbered(..), .. }));
         // "(edited)" asked for: passed on to the last line when that's text;
         // otherwise set again after the blocks (not before: an earlier line
         // would take it), for the caller to put it on its own line.
@@ -6368,7 +6395,8 @@ impl RustCord {
             let first_block = block_index == 0;
             // A quote's first and last lines round the ends of its bar: read
             // off the neighbouring blocks, not a vector built every frame.
-            let quote_first = !is_quote(block_index.checked_sub(1).and_then(|j| blocks.get(j)));
+            let before = block_index.checked_sub(1).and_then(|j| blocks.get(j));
+            let quote_first = !is_quote(before);
             let quote_last = !is_quote(blocks.get(block_index + 1));
             match block {
                 Block::Code { code, lang } => {
@@ -6376,7 +6404,7 @@ impl RustCord {
                     // lines, nothing below.
                     ui.add_space(5.0);
                     let block = Frame::none()
-                        .fill(code_fill())
+                        .fill(code_fill(t))
                         .stroke(Stroke::new(1.0_f32, crate::style::overlay(0.2)))
                         .rounding(4.0)
                         .inner_margin(7.0)
@@ -6420,11 +6448,12 @@ impl RustCord {
                         continue;
                     }
                     let heading = matches!(kind, LineKind::Heading(_));
-                    // Discord: h1 8 px above, h2 / h3 16 px (8 when first), all
+                    // Discord: h1 8 px above, h2 / h3 16 px (8 when first, an h3 4), all
                     // 8 px below; here less the taller rows' own leading.
                     if let LineKind::Heading(level) = kind {
                         ui.add_space(match (first_block, level) {
-                            (true, _) => 8.0,
+                            (true, 1 | 2) => 8.0,
+                            (true, _) => 4.0,
                             (false, 1) => 8.0,
                             (false, 2) => 6.0,
                             (false, _) => 9.0,
@@ -6436,7 +6465,9 @@ impl RustCord {
                         LineKind::Heading(1) => (24.0, if forced { color } else { t.header_primary }),
                         LineKind::Heading(2) => (20.0, if forced { color } else { t.header_primary }),
                         LineKind::Heading(_) => (text_px(), if forced { color } else { t.header_primary }),
-                        LineKind::Subtext => (text_px() * 0.875, if forced { color } else { t.text_muted }),
+                        // (--text-subtle, the grey of the icons.)
+                        LineKind::Subtext => (text_px() * 0.875, if forced { color } else { t.interactive_normal }),
+                        LineKind::Quote => (base, if forced { color } else { t.interactive_normal }),
                         _ => (base, color),
                     };
                     if edited_inline && block_index == last {
@@ -6444,31 +6475,42 @@ impl RustCord {
                     }
                     match kind {
                         LineKind::Quote => {
-                            // Discord's quote: one 4 px bar (rgb 108,108,118, round ends)
-                            // down the whole quote, text 12 px after it, 22 px lines.
+                            // Discord's quote: one 4 px bar (round ends) down the
+                            // whole quote, text 12 px after it, 22 px lines, and 4 px
+                            // above and below (less the text rows' own leading; a
+                            // list's last item already has them).
+                            let margin = if lh.is_some() { 4.0 } else { 2.5 };
                             if !quote_first {
                                 ui.add_space(-ui.spacing().item_spacing.y);
+                            } else if !is_list(before) {
+                                ui.add_space(margin);
                             }
                             let row = ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 0.0;
                                 let (r, _) = ui.allocate_exact_size(vec2(4.0, lh.unwrap_or((size * 1.375).round())), Sense::hover());
                                 ui.add_space(12.0);
-                                self.inline_row(ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, forced, heading, actions);
+                                self.inline_row(ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, heading, actions);
                                 r
                             });
                             let bar = Rect::from_min_max(row.inner.min, pos2(row.inner.right(), row.response.rect.bottom()));
                             let rounding = Rounding { nw: if quote_first { 2.0 } else { 0.0 }, ne: if quote_first { 2.0 } else { 0.0 }, sw: if quote_last { 2.0 } else { 0.0 }, se: if quote_last { 2.0 } else { 0.0 } };
-                            ui.painter().rect_filled(bar, rounding, Color32::from_rgb(108, 108, 118));
+                            ui.painter().rect_filled(bar, rounding, t.interactive_muted);
+                            if quote_last {
+                                ui.add_space(margin);
+                            }
                         }
                         // Discord's lists: 16px in per level, the marker hanging left
-                        // of the text, 4px between items.
+                        // of the text, 4px between items and above the first.
                         LineKind::Bullet(depth) | LineKind::Numbered(_, depth) => {
+                            if !is_list(before) && !is_quote(before) {
+                                ui.add_space(4.0);
+                            }
                             ui.horizontal_top(|ui| {
                                 ui.spacing_mut().item_spacing.x = 0.0;
                                 let indent = 16.0 * (depth as f32 + 1.0);
                                 let (slot, _) = ui.allocate_exact_size(vec2(indent, lh.unwrap_or(size + 6.0)), Sense::hover());
                                 // The browser's list markers, as Discord shows them:
-                                // a disc, then a ring, then a square, 13 px left of the text.
+                                // a disc, then a ring at every deeper level, 13 px left of the text.
                                 let mc = pos2(slot.right() - 13.0, slot.center().y);
                                 match kind {
                                     LineKind::Numbered(n, _) => {
@@ -6478,19 +6520,16 @@ impl RustCord {
                                     _ if depth == 0 => {
                                         ui.painter().circle_filled(mc, 2.6, color);
                                     }
-                                    _ if depth == 1 => {
+                                    _ => {
                                         ui.painter().circle_stroke(mc, 2.3, Stroke::new(1.0_f32, color));
                                     }
-                                    _ => {
-                                        ui.painter().rect_filled(Rect::from_center_size(mc, vec2(4.6, 4.6)), 0.0, color);
-                                    }
                                 }
-                                self.inline_row(ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, forced, heading, actions);
+                                self.inline_row(ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, heading, actions);
                             });
                             // Discord: 22 px lines, 26 px apart.
                             ui.add_space(if lh.is_some() { 4.0 } else { 1.0 });
                         }
-                        _ => self.inline_row(ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, forced, heading, actions),
+                        _ => self.inline_row(ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, heading, actions),
                     }
                     if heading {
                         ui.add_space(6.0);
@@ -6527,7 +6566,7 @@ impl RustCord {
             };
             for inline in &inlines {
                 w += match inline {
-                    Inline::Text(s, st) if st.code => measure(s, FontId::monospace((size * 0.85).round())) + 6.0,
+                    Inline::Text(s, st) if st.code => measure(s, FontId::monospace((size * 0.85).round())) + 2.0 * CODE_PAD,
                     Inline::Text(s, st) => {
                         let bold = st.bold || strong || matches!(kind, LineKind::Heading(_));
                         let family = if bold && !st.italic && self.markup_semibold.get() { egui::FontFamily::Name(crate::style::BOLD.into()) } else { crate::style::markup_family(bold, st.italic) };
@@ -6582,7 +6621,7 @@ impl RustCord {
 
     /// Discord's "(edited)" mark; with MessageLogger's earlier versions on hover.
     fn edited_label(&self, ui: &mut Ui, m: &Message) {
-        let r = ui.label(RichText::new("(edited)").size(10.5).color(self.theme.text_muted));
+        let r = ui.label(RichText::new("(edited)").size(10.0).color(self.theme.text_muted));
         if !m.meta.edits_inline && !m.meta.edit_history.is_empty() {
             r.on_hover_ui(|ui| {
                 ui.label(RichText::new(crate::i18n::tr("Previous versions (MessageLogger)")).strong());
@@ -6605,7 +6644,6 @@ impl RustCord {
         emoji_size: f32,
         lh: Option<f32>,
         color: Color32,
-        forced: bool,
         heading: bool,
         actions: &mut Vec<UiAction>,
     ) {
@@ -6621,7 +6659,6 @@ impl RustCord {
                 match inline {
                     Inline::Text(text, st) => {
                         let strong = st.bold || heading;
-                        let c = if strong && !forced { t.header_primary } else { color };
                         // Discord: bold and headings in gg sans 700, italics in the italic face.
                         let family = if strong && !st.italic && self.markup_semibold.get() {
                             egui::FontFamily::Name(crate::style::BOLD.into())
@@ -6630,7 +6667,7 @@ impl RustCord {
                         };
                         // (A text-style selector left on its own has no glyph.)
                         let shown: std::borrow::Cow<str> = if text.contains(['\u{FE0E}', '\u{FE0F}']) { text.replace(['\u{FE0E}', '\u{FE0F}'], "").into() } else { text.as_str().into() };
-                        let mut rt = RichText::new(shown).family(family).size(size).color(c).line_height(lh);
+                        let mut rt = RichText::new(shown).family(family).size(size).color(color).line_height(lh);
                         if st.underline {
                             rt = rt.underline();
                         }
@@ -6642,7 +6679,7 @@ impl RustCord {
                             // broken at spaces onto the next line like Discord's
                             // (each piece one measured widget, so rows wrap).
                             let mono = FontId::monospace((size * 0.85).round());
-                            let width_of = |ui: &Ui, s: &str| ui.fonts(|f| f.layout_no_wrap(s.to_string(), mono.clone(), c).size().x) + 6.0;
+                            let width_of = |ui: &Ui, s: &str| ui.fonts(|f| f.layout_no_wrap(s.to_string(), mono.clone(), color).size().x) + 2.0 * CODE_PAD;
                             let mut rest = text.as_str();
                             let mut first = true;
                             while !rest.is_empty() {
@@ -6665,16 +6702,16 @@ impl RustCord {
                                     fitting.checked_sub(1).map(|k| spaces[k])
                                 };
                                 let cut = fit_in(room).or_else(|| fit_in(full)).unwrap_or_else(|| rest.find(' ').filter(|&i| i > 0).unwrap_or(rest.len()));
-                                let galley = ui.fonts(|f| f.layout_no_wrap(rest[..cut].trim_end().to_string(), mono.clone(), c));
+                                let galley = ui.fonts(|f| f.layout_no_wrap(rest[..cut].trim_end().to_string(), mono.clone(), color));
                                 // (Discord's chip makes a small-text line 1 px taller.)
                                 let chip_h = lh.map_or(galley.size().y + 2.0, |h| h + 1.0);
-                                let (r, _) = ui.allocate_exact_size(vec2(galley.size().x + 6.0, chip_h), Sense::hover());
+                                let (r, _) = ui.allocate_exact_size(vec2(galley.size().x + 2.0 * CODE_PAD, chip_h), Sense::hover());
                                 let r = Rect::from_center_size(r.center(), vec2(r.width(), galley.size().y + 2.0));
-                                ui.painter().rect(r, 4.0, code_fill(), Stroke::new(1.0_f32, crate::style::overlay(0.2)));
-                                let at = pos2(r.left() + 3.0, r.center().y - galley.size().y / 2.0);
+                                ui.painter().rect(r, 4.0, code_fill(t), Stroke::new(1.0_f32, crate::style::overlay(0.2)));
+                                let at = pos2(r.left() + CODE_PAD, r.center().y - galley.size().y / 2.0);
                                 let more = rest[cut..].starts_with(' ');
                                 super::selection::drawn_text(ui, at, &galley, more, id.with(rest.len()), m.id.0, line);
-                                ui.painter().galley(at, galley, c);
+                                ui.painter().galley(at, galley, color);
                                 rest = &rest[cut..];
                                 first = false;
                             }
@@ -6705,7 +6742,7 @@ impl RustCord {
                                     actions.push(UiAction::Reveal(m.id, k));
                                 }
                             } else {
-                                ui.painter().galley(pos, galley, c);
+                                ui.painter().galley(pos, galley, color);
                             }
                             continue;
                         }
@@ -7245,7 +7282,7 @@ impl RustCord {
                     // The placeholder, with any emoji in the channel's name drawn as
                     // pictures (a plain hint showed them as boxes).
                     if draft.is_empty() {
-                        let hint = if t.light { t.text_muted } else { crate::style::rgba(240, 240, 245, 102) };
+                        let hint = if t.light { t.text_muted } else { t.text_normal.gamma_multiply(0.4) };
                         let clip = ui.painter().with_clip_rect(out.response.rect.intersect(ui.clip_rect()));
                         // Too long for the box: cut with "…" like Discord's placeholder.
                         let room = out.response.rect.right() - out.galley_pos.x - 4.0;

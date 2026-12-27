@@ -127,7 +127,7 @@ impl RustCord {
     pub(super) fn code_window(&mut self, ctx: &egui::Context) {
         let Some(mut code) = self.text_previews.code.take() else { return };
         let t = &self.theme;
-        crate::style::backdrop(ctx, "expanded_code_dim", Order::Foreground, 150);
+        crate::style::backdrop(ctx, "expanded_code_dim", Order::Foreground, crate::style::scrim(ctx));
         // (An open language list takes its own Escape.)
         let mut close = !ctx.memory(|m| m.any_popup_open()) && ctx.input(|i| i.key_pressed(Key::Escape));
         let screen = ctx.screen_rect();

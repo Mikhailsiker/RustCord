@@ -67,10 +67,25 @@ pub fn tag_chip(ui: &Ui, p: &Painter, t: &Theme, at: Pos2, tag: &str, badge: Opt
     p.rect_filled(r, 4.0, rgba(151, 151, 159, 61));
     if let Some(b) = badge {
         let img = Rect::from_min_size(pos2(r.left() + 4.0, r.center().y - badge_px / 2.0), vec2(badge_px, badge_px));
-        egui::Image::new(b.to_string()).tint(Color32::WHITE.gamma_multiply(p.opacity())).paint_at(ui, img);
+        paint_badge(ui, b, img, p.opacity());
     }
     p.galley(pos2(r.left() + 4.0 + badge_w, r.center().y - galley.size().y / 2.0), galley, t.text_normal);
     r.width()
+}
+
+/// How wide [`tag_chip`] draws a tag.
+pub fn tag_chip_width(p: &Painter, tag: &str, badge: bool, badge_px: f32, font_px: f32) -> f32 {
+    let text = p.layout_no_wrap(tag.to_string(), bold_font(font_px), Color32::PLACEHOLDER).size().x;
+    4.0 + if badge { badge_px + 2.0 } else { 0.0 } + text + 4.0
+}
+
+/// A server tag's badge picture in `r`. One that can't be loaded leaves its
+/// place empty, as on Discord (egui would draw a "⚠" there).
+pub fn paint_badge(ui: &Ui, url: &str, r: Rect, opacity: f32) {
+    let image = egui::Image::new(url.to_string()).tint(Color32::WHITE.gamma_multiply(opacity));
+    if image.load_for_size(ui.ctx(), r.size()).is_ok() {
+        image.paint_at(ui, r);
+    }
 }
 
 impl RustCord {
@@ -153,7 +168,7 @@ impl RustCord {
             p.rect_stroke(chip.shrink(0.5), 4.0, Stroke::new(1.0_f32, rgba(143, 143, 153, 112)));
             let mut cx = chip.left() + 9.0;
             if let Some(b) = &badge {
-                egui::Image::new(b.clone()).paint_at(ui, Rect::from_min_size(pos2(cx, chip.center().y - 8.0), vec2(16.0, 16.0)));
+                paint_badge(ui, b, Rect::from_min_size(pos2(cx, chip.center().y - 8.0), vec2(16.0, 16.0)), 1.0);
                 cx += 18.0;
             }
             p.text(pos2(cx, chip.center().y), Align2::LEFT_CENTER, &tag, tag_font, t.interactive_normal);
@@ -206,5 +221,28 @@ impl RustCord {
         } else if close || clicked_off || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.tag_adopt = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The room kept for a tag is the room it takes, with a badge and without.
+    #[test]
+    fn a_tag_is_as_wide_as_measured() {
+        let ctx = egui::Context::default();
+        crate::style::install_fonts(&ctx);
+        let t = Theme::default();
+        let _ = ctx.run(Default::default(), |_| {});
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for badge in [None, Some("https://cdn.discordapp.com/guild-tag-badges/1/a.png?size=32")] {
+                    let drawn = tag_chip(ui, ui.painter(), &t, pos2(10.0, 10.0), "CRAB", badge, 14.0, 12.0);
+                    let measured = tag_chip_width(ui.painter(), "CRAB", badge.is_some(), 14.0, 12.0);
+                    assert!((drawn - measured).abs() < 0.01, "drawn {drawn}, measured {measured}");
+                }
+            });
+        });
     }
 }

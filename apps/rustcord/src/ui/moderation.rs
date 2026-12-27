@@ -406,7 +406,7 @@ fn modal(ctx: &egui::Context, t: &Theme, title: &str, action: (&str, Btn, bool),
     let screen = ctx.screen_rect();
     let dim = egui::Area::new(egui::Id::new("mod_dialog_dim")).order(Order::Tooltip).fixed_pos(screen.min).show(ctx, |ui| {
         let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-        ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(170));
+        ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(crate::style::scrim(ui.ctx())));
         resp.clicked()
     });
     ctx.move_to_top(dim.response.layer_id);

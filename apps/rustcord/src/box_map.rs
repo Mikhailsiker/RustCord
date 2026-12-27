@@ -44,10 +44,6 @@ impl<K: Eq + Hash, V> BoxMap<K, V> {
         self.0.remove(key).map(|v| *v)
     }
 
-    pub fn entry(&mut self, key: K) -> Entry<'_, K, V> {
-        Entry(self.0.entry(key))
-    }
-
     pub fn values(&self) -> impl Iterator<Item = &V> {
         self.0.values().map(|v| &**v)
     }
@@ -73,18 +69,6 @@ impl<K: Eq + Hash + Borrow<Q>, Q: Eq + Hash + ?Sized, V> std::ops::Index<&Q> for
     }
 }
 
-pub struct Entry<'a, K, V>(hash_map::Entry<'a, K, Box<V>>);
-
-impl<'a, K, V> Entry<'a, K, V> {
-    pub fn or_insert(self, value: V) -> &'a mut V {
-        self.or_insert_with(|| value)
-    }
-
-    pub fn or_insert_with(self, value: impl FnOnce() -> V) -> &'a mut V {
-        self.0.or_insert_with(|| Box::new(value()))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,8 +78,8 @@ mod tests {
         let mut map = BoxMap::default();
         assert_eq!(map.insert(1, "one"), None);
         assert_eq!(map.insert(1, "uno"), Some("one"));
-        *map.entry(1).or_insert("ein") = "un";
-        map.entry(2).or_insert_with(|| "two");
+        assert_eq!(map.insert(1, "un"), Some("uno"));
+        assert_eq!(map.insert(2, "two"), None);
         if let Some(two) = map.get_mut(&2) {
             *two = "deux";
         }

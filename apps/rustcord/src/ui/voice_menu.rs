@@ -1086,7 +1086,7 @@ impl RustCord {
                     close = true;
                 }
                 Act::StreamQuality(quality) => self.set_own_stream_quality(quality),
-                Act::StreamAudio => self.toggle_own_stream_audio(),
+                Act::StreamAudio => self.toggle_own_stream_audio(true),
                 Act::StreamStatistics => {
                     self.voice_ui.prefs.stream_statistics = !statistics;
                     self.voice_ui.changed();
@@ -1188,12 +1188,13 @@ impl RustCord {
     }
 }
 
-/// Fill for a muted / deafened control (Discord's red tint), and its hover.
+/// Fill for a muted / deafened control (Discord's --opacity-red-12), and its
+/// hover (--opacity-red-24).
 pub fn muted_fill(hovered: bool) -> Color32 {
     if hovered {
-        rgba(218, 62, 68, 56)
+        rgba(210, 45, 57, 61)
     } else {
-        rgba(218, 62, 68, 31)
+        rgba(210, 45, 57, 31)
     }
 }
 

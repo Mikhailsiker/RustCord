@@ -1490,7 +1490,7 @@ impl RustCord {
             let fill = self.themed_surface(user.id, guild, 0x2c2d32).unwrap_or_else(|| surface_highest(&self.theme));
             let fill = if hovered && eframe::pointer_over(ui, bubble) { fill.lerp_to_gamma(if t.light { Color32::BLACK } else { Color32::WHITE }, 0.04) } else { fill };
             // --border-muted, or --border-strong on a profile theme.
-            let edge = Stroke::new(1.0_f32, if themed { crate::style::rgba(150, 150, 159, 112) } else { t.border_subtle });
+            let edge = Stroke::new(1.0_f32, if themed { crate::style::rgba(150, 150, 159, 112) } else { overlay(if t.light { 0.2 } else { 0.04 }) });
             let draw = |ui: &mut Ui| {
                 let p = ui.painter();
                 p.add(Shadow { offset: vec2(0.0, 1.0), blur: 4.0, spread: 0.0, color: Color32::from_black_alpha(36) }.as_shape(bubble, Rounding::same(16.0)));
@@ -1668,12 +1668,14 @@ impl RustCord {
             let badges: Vec<_> = profile.map(|p| p.badges.iter().chain(p.guild_badges.iter()).cloned().collect()).unwrap_or_default();
             // The badge API's list is drawn with its own icons, other pictures
             // than the profile's: the profile's stay until those have loaded,
-            // so the row doesn't go blank when the list arrives.
+            // so the row doesn't go blank when the list arrives (and for good
+            // if one of them came without an icon).
             let rich_badges: Option<Vec<super::badges::BadgeInfo>> = if badges.is_empty() {
                 None
             } else {
                 self.badges_of(user.id)
                     .map(|all| all.into_iter().filter(|b| b.owned && !b.hidden).collect::<Vec<_>>())
+                    .filter(|rich| super::badges::all_have_icons(rich.iter().take(SHOWN)))
                     .filter(|rich| super::badges::icons_loaded(ui.ctx(), rich.iter().take(SHOWN), vec2(20.0, 20.0)))
             };
             // RustCord's own badge (from its registry) comes after the six
@@ -3436,7 +3438,7 @@ impl RustCord {
         let emoji = self.my_status_emoji();
         let name = self.store.me.as_ref().map(|u| crate::streamer::name(u).into_owned()).unwrap_or_default();
         // The dimmed app takes the pointer: a click off the dialog stops here.
-        crate::style::backdrop(ctx, "status_dim", Order::Foreground, 150);
+        crate::style::backdrop(ctx, "status_dim", Order::Foreground, crate::style::scrim(ctx));
         // (Escape with the "Clear after" list open closes just the list.)
         let escape = ctx.input(|i| i.key_pressed(Key::Escape)) && !ctx.memory(|m| m.any_popup_open());
         let (mut save, mut cancel, mut clear) = (false, escape, false);
@@ -3456,9 +3458,9 @@ impl RustCord {
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 Frame::none()
-                    .fill(t.bg_floating)
+                    .fill(t.surface_high)
                     .rounding(12.0)
-                    .stroke(Stroke::new(1.0_f32, t.border_subtle))
+                    .stroke(Stroke::new(1.0_f32, t.toast.border))
                     .shadow(POPOUT_SHADOW)
                     .inner_margin(Margin::symmetric(20.0, 18.0))
                     .show(ui, |ui| {
@@ -3570,7 +3572,7 @@ impl RustCord {
         let t = self.theme.clone();
         let screen = ctx.screen_rect();
         let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
-        close |= crate::style::backdrop(ctx, "full_profile_bg", Order::Foreground, 184).clicked() && ctx.cumulative_pass_nr() > opened + 1;
+        close |= crate::style::backdrop(ctx, "full_profile_bg", Order::Foreground, crate::style::scrim(ctx)).clicked() && ctx.cumulative_pass_nr() > opened + 1;
         // Discord's sizes (its modal-v2 CSS, read 2026-11-23): the whole window
         // below 929 px wide / 785 px tall, else 962 wide (48 px clear each
         // side) and up to 800 tall (48 px clear above and below); 16 px corners
@@ -4209,7 +4211,7 @@ impl RustCord {
         let t = self.theme.clone();
         let screen = ctx.screen_rect();
         let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
-        close |= crate::style::backdrop(ctx, "full_profile_bg", Order::Foreground, 184).clicked() && ctx.cumulative_pass_nr() > opened + 1;
+        close |= crate::style::backdrop(ctx, "full_profile_bg", Order::Foreground, crate::style::scrim(ctx)).clicked() && ctx.cumulative_pass_nr() > opened + 1;
         let data = self.profiles.get(&(user.id, guild));
         let profile = data.and_then(|r| r.as_ref().ok()).cloned();
         let loading = data.is_none();

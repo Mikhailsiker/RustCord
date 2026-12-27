@@ -1,6 +1,6 @@
 //! Floating UI: emoji picker, Forward dialog and user profile popout.
 
-use super::{expression, paint_avatar};
+use super::{expression, guild_badge, paint_avatar};
 use crate::app::RustCord;
 use crate::features::PickerTarget;
 use crate::style::{bold, bold_font, icon, icon_font};
@@ -29,7 +29,13 @@ pub(super) fn card_cache<T: Send + Sync + 'static>(ui: &Ui, key: impl std::hash:
 }
 
 pub(super) fn popup_shadow() -> Shadow {
-    Shadow { offset: vec2(0.0, 4.0), blur: 16.0, spread: 0.0, color: Color32::from_black_alpha(110) }
+    crate::style::POPOUT_SHADOW
+}
+
+/// How wide [`RustCord::tag_chip`] draws a server tag.
+fn tag_chip_width(ui: &Ui, tag: &str, badge: bool) -> f32 {
+    let text = ui.painter().layout_no_wrap(tag.to_string(), bold_font(11.5), Color32::PLACEHOLDER).size().x;
+    4.0 + if badge { 12.0 + 3.0 } else { 0.0 } + text + 5.0
 }
 
 /// A date like "Nov 5, 2026" (in RustCord's language).
@@ -124,7 +130,7 @@ impl RustCord {
                 // A Super Reaction picker: Discord's 2 px brand ring.
                 let ring = if reacting && burst { Stroke::new(2.0_f32, t.accent) } else { Stroke::new(1.0_f32, t.border_subtle) };
                 Frame::none()
-                    .fill(t.bg_secondary)
+                    .fill(t.surface_high)
                     .rounding(8.0)
                     .stroke(ring)
                     .shadow(popup_shadow())
@@ -233,7 +239,7 @@ impl RustCord {
         dests.retain(|d| matches_search(&d.label, &d.sub, &search));
 
         // The dimmed app behind the dialog; a click there closes it.
-        crate::style::backdrop(ctx, "forward_dim", Order::Foreground, 170);
+        crate::style::backdrop(ctx, "forward_dim", Order::Foreground, crate::style::scrim(ctx));
         let mut send = false;
         let mut open_picker: Option<egui::Pos2> = None;
         let mut open = true;
@@ -244,7 +250,7 @@ impl RustCord {
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .default_width(440.0)
-            .frame(Frame::window(&ctx.style()).fill(t.bg_primary).inner_margin(16.0))
+            .frame(Frame::window(&ctx.style()).fill(t.surface_high).stroke(Stroke::new(1.0_f32, t.toast.border)).rounding(12.0).inner_margin(16.0))
             .show(ctx, |ui| {
                 ui.ctx().move_to_top(ui.layer_id());
                 let what = if f.share.is_some() { crate::i18n::tr("Select where you want to share this profile.") } else { crate::i18n::tr("Select where you want to share this message.") };
@@ -274,15 +280,19 @@ impl RustCord {
                             }
                             // The channel's type badge over the server icon's lower right corner.
                             let badge = pos2(av.right() - 4.0, av.bottom() - 4.0);
-                            ui.painter().circle_filled(badge, 8.5, t.bg_primary);
+                            ui.painter().circle_filled(badge, 8.5, t.surface_high);
                             ui.painter().circle_filled(badge, 7.0, t.bg_secondary_alt);
                             super::paint_icon(ui.painter(), Rect::from_center_size(badge, vec2(10.0, 10.0)), super::channel_icon(d.kind), t.header_primary);
                         }
                         let painter = ui.painter_at(rect.shrink2(vec2(0.0, 2.0)));
-                        painter.text(pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, &d.label, FontId::proportional(15.0), t.header_primary);
+                        // Drawn as the channel list draws a name (its "┃" and "」"
+                        // separators too), and cut before the checkbox.
+                        let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect.with_max_x(rect.right() - 40.0)));
+                        let font = FontId::proportional(15.0);
+                        let label = super::elide_text_emoji(ui, &d.label, &font, rect.width() - 46.0 - 40.0);
+                        let drawn = super::paint_text_emoji(ui, &painter, pos2(rect.left() + 46.0, rect.center().y), &label, font, t.header_primary);
                         if !d.sub.is_empty() {
-                            let w = painter.layout_no_wrap(d.label.clone(), FontId::proportional(15.0), t.header_primary).size().x;
-                            painter.text(pos2(rect.left() + 54.0 + w, rect.center().y), Align2::LEFT_CENTER, &d.sub, FontId::proportional(13.0), t.text_muted);
+                            painter.text(pos2(drawn.right() + 8.0, rect.center().y), Align2::LEFT_CENTER, &d.sub, FontId::proportional(13.0), t.text_muted);
                         }
                         // Square checkbox on the right, ticked for the one target.
                         let box_r = Rect::from_center_size(pos2(rect.right() - 22.0, rect.center().y), vec2(20.0, 20.0));
@@ -397,7 +407,8 @@ impl RustCord {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     if let Some(b) = badge {
-                        ui.add(egui::Image::new(b).fit_to_exact_size(vec2(12.0, 12.0)));
+                        let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                        super::tag_adopt::paint_badge(ui, &b, r, 1.0);
                     }
                     ui.label(bold(tag).size(11.5).color(t.header_primary));
                 });
@@ -417,7 +428,7 @@ impl RustCord {
         let (r, _) = ui.allocate_exact_size(vec2(9.0 + badge_w + galley.size().x + 9.0, 24.0), Sense::hover());
         ui.painter().rect(r.shrink(0.5), 8.0, crate::style::overlay(0.12), Stroke::new(1.0_f32, edge));
         if let Some(b) = badge {
-            egui::Image::new(b).paint_at(ui, Rect::from_center_size(pos2(r.left() + 9.0 + 7.0, r.center().y), vec2(14.0, 14.0)));
+            super::tag_adopt::paint_badge(ui, &b, Rect::from_center_size(pos2(r.left() + 9.0 + 7.0, r.center().y), vec2(14.0, 14.0)), 1.0);
         }
         ui.painter().galley(pos2(r.left() + 9.0 + badge_w, r.center().y - galley.size().y / 2.0), galley, t.header_primary);
         let click = ui.interact(r, ui.id().with(("profile_tag_chip", tag)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -480,20 +491,32 @@ impl RustCord {
     }
 
     /// A server's card (Discord's guild profile popout and the Server
-    /// Profile preview): banner, icon, name and tag, counts, description,
+    /// Profile preview): banner, icon, name, badge and tag, counts, description,
     /// games and traits (`max_traits` of them, then "+ N more"); `footer`
     /// adds what goes under them.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn guild_card(&self, ui: &mut Ui, t: &crate::style::Theme, p: &discord::model::GuildProfile, w: f32, icon_src: Option<egui::ImageSource<'_>>, max_traits: usize, footer: impl FnOnce(&mut Ui)) {
+        // (Of a server of yours, what the gateway keeps current.)
+        let badge = match self.store.guilds.get(&p.id) {
+            Some(gs) => guild_badge::Traits::with_badge(&gs.guild),
+            None => guild_badge::Traits::from_card(&p.features, p.premium_subscription_count, p.premium_tier),
+        };
+        let tag = p.tag.as_deref().filter(|tag| !tag.is_empty());
         let cached = card_cache(ui, ("guild_card", p.id, &p.name, &p.description, p.online_count, p.member_count,
-            w.to_bits(), t.header_primary, t.text_muted, t.text_normal));
+            w.to_bits(), t.header_primary, t.text_muted, t.text_normal, (badge.is_some(), tag, p.badge_hash.is_some())));
         let (name, description, online, members, established) = cached.get_or_init(|| {
             let est = chrono::DateTime::from_timestamp_millis(p.id.timestamp_ms() as i64)
                 .map(|d| crate::i18n::trf("Est. {date}", &[("date", &crate::dates::format(&d.with_timezone(&chrono::Local), crate::dates::Format::ShortMonthYear))]))
                 .unwrap_or_default();
             let muted = |text| ui.painter().layout_no_wrap(text, FontId::proportional(13.0), t.text_muted);
+            // One line, cut where the badge and the tag need the room (hover
+            // shows it whole).
+            let badge_w = if badge.is_some() { guild_badge::AFTER_NAME } else { 0.0 };
+            let tag_w = tag.map_or(0.0, |tag| 4.0 + tag_chip_width(ui, tag, p.badge_hash.is_some()));
+            let mut name = egui::text::LayoutJob::simple_singleline(p.name.clone(), bold_font(16.0), t.header_primary);
+            name.wrap = egui::text::TextWrapping::truncate_at_width((w - 32.0 - badge_w - tag_w).max(1.0));
             (
-                ui.painter().layout(p.name.clone(), bold_font(16.0), t.header_primary, w - 32.0),
+                ui.painter().layout_job(name),
                 ui.painter().layout(p.description.clone(), FontId::proportional(14.0), t.text_normal, w - 32.0),
                 muted(crate::i18n::trf("{n} Online", &[("n", &group_digits(p.online_count))])),
                 muted(crate::i18n::trf("{n} Members", &[("n", &group_digits(p.member_count))])),
@@ -535,9 +558,13 @@ impl RustCord {
             ui.set_width(w - 32.0);
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(name.clone());
-                if let Some(tag) = p.tag.as_deref() {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let name = ui.label(name.clone()).rect;
+                if let Some(badge) = badge {
+                    ui.add_space(guild_badge::AFTER_NAME);
+                    guild_badge::paint_after_name(ui, t, name.right_center(), badge);
+                }
+                if let Some(tag) = tag {
                     self.tag_chip(ui, tag, p.badge_url());
                 }
             });
@@ -732,6 +759,16 @@ impl RustCord {
             _ => None,
         };
 
+        // Its badge before the name, as in an emoji's popout.
+        let official = match &kind {
+            StickerKind::Guild { public: Some(g), .. } => guild_badge::official(|f| g["features"].as_array().is_some_and(|fs| fs.iter().any(|x| x.as_str() == Some(f)))),
+            StickerKind::Guild { guild, .. } => {
+                let features = self.store.guilds.get(guild).and_then(|gs| gs.guild.features.as_ref());
+                guild_badge::official(|f| features.is_some_and(|fs| fs.iter().any(|x| x == f)))
+            }
+            _ => None,
+        };
+
         const W: f32 = 288.0;
         const PAD: f32 = 16.0;
         const INNER: f32 = W - 2.0 * PAD;
@@ -858,7 +895,15 @@ impl RustCord {
                                     }
                                     ui.vertical(|ui| {
                                         ui.spacing_mut().item_spacing.y = 0.0;
-                                        let name_resp = ui.add(Label::new(RichText::new(&name).font(bold_font(16.0)).color(t.header_primary)).truncate().sense(Sense::click()));
+                                        let name_resp = ui
+                                            .horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 4.0;
+                                                if let Some(badge) = official {
+                                                    guild_badge::official_ui(ui, &t, badge);
+                                                }
+                                                ui.add(Label::new(RichText::new(&name).font(bold_font(16.0)).color(t.header_primary)).truncate().sense(Sense::click()))
+                                            })
+                                            .inner;
                                         // One of yours: the icon and name go to it.
                                         if *joined {
                                             let a = icon_resp.on_hover_cursor(egui::CursorIcon::PointingHand);

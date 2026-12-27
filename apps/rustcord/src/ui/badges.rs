@@ -214,6 +214,12 @@ fn art_uri(b: &BadgeInfo) -> Option<String> {
     b.big_icon_animated.as_deref().and_then(|u| crate::video::frame_uri(u, super::animating())).or_else(|| b.big_icon.clone()).or_else(|| b.small_icon())
 }
 
+/// Whether each of `badges` came with a small icon. (One without would leave a
+/// hole in the row and still take one of its places.)
+pub fn all_have_icons<'a>(mut badges: impl Iterator<Item = &'a BadgeInfo>) -> bool {
+    badges.all(|b| b.small_icon().is_some())
+}
+
 /// Whether the small icons of `badges` are ready to draw at `size`, starting
 /// the loads of those that aren't. One that failed counts as ready: it won't
 /// come, and mustn't hold the others back.
@@ -540,7 +546,7 @@ impl RustCord {
         let (mut close, mut open_customize) = (ctx.input(|i| i.key_pressed(Key::Escape)), false);
         let mut pick: Option<u32> = None;
         let mut cta: Option<u32> = None;
-        crate::style::backdrop(ctx, "badges_dim", Order::Foreground, 160);
+        crate::style::backdrop(ctx, "badges_dim", Order::Foreground, crate::style::scrim(ctx));
         let area = egui::Area::new(egui::Id::new("badges_window")).order(Order::Tooltip).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             let (whole, _) = ui.allocate_exact_size(vec2(680.0, 560.0), Sense::hover());
             let p = ui.painter().clone();
@@ -832,7 +838,7 @@ impl RustCord {
         let screen = ctx.screen_rect();
         egui::Area::new(egui::Id::new("badges_dim")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             let r = ui.allocate_exact_size(screen.size(), Sense::click()).1;
-            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(160));
+            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(crate::style::scrim(ui.ctx())));
             close |= r.clicked() && !dirty;
         });
         let area = egui::Area::new(egui::Id::new("badges_customise_card")).order(Order::Tooltip).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
@@ -1061,7 +1067,19 @@ impl RustCord {
 
 #[cfg(test)]
 mod tests {
-    use super::rustcord_tier;
+    use super::{all_have_icons, rustcord_tier, BadgeInfo};
+
+    /// The current tier's icon, else the badge's own; none at all is noticed.
+    #[test]
+    fn a_badge_without_an_icon_is_noticed() {
+        let badge = |v: serde_json::Value| BadgeInfo::parse(&v).unwrap();
+        let own = badge(serde_json::json!({ "badge_id": 14, "simple_icon_url": "own" }));
+        let tier = badge(serde_json::json!({ "badge_id": 1, "simple_icon_url": "own", "current_tier": "gold", "tiers": [{ "key": "gold", "simple_icon_url": "gold" }] }));
+        let bare = badge(serde_json::json!({ "badge_id": 17, "simple_icon_url": "" }));
+        assert_eq!((own.small_icon().as_deref(), tier.small_icon().as_deref(), bare.small_icon()), (Some("own"), Some("gold"), None));
+        assert!(all_have_icons([&own, &tier].into_iter()));
+        assert!(!all_have_icons([&own, &bare].into_iter()));
+    }
 
     fn noon(y: i32, m: u32, d: u32) -> u64 {
         chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap().and_hms_opt(12, 0, 0).unwrap().and_utc().timestamp() as u64

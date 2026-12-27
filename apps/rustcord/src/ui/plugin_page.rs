@@ -335,7 +335,7 @@ fn tile(ui: &mut Ui, t: &Theme, rect: Rect, e: &Entry, hit: &Hit, words: &[Strin
     card(&p, t, rect, hover);
     let inner = rect.shrink(PAD);
     // The switch, top right (over the card, so it takes its own clicks).
-    let switch = Rect::from_min_size(pos2(inner.right() - 40.0, inner.top() - 1.0), vec2(40.0, 24.0));
+    let switch = Rect::from_min_size(pos2(inner.right() - 48.0, inner.top() - 1.0), vec2(48.0, 24.0));
     let mut on = e.on();
     let toggled = toggle_switch(&mut ui.new_child(UiBuilder::new().max_rect(switch)), &mut on, t).changed().then_some(on);
     let name = fit(ui, plugin_search::marked(t, e.meta.name, words, true, bold_font(15.0), t.header_primary, switch.left() - 10.0 - inner.left()), 1);

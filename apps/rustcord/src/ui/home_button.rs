@@ -59,10 +59,10 @@ impl Tile {
 }
 
 /// The tile at rest: Discord's grey tile, as long as it stays dark enough
-/// for the orange (3:1). Over a lighter rail (Ash) it would not, so there a
-/// shade darker than the rail instead; over the Light theme's pale rail,
-/// white. On see-through glass whatever is behind the window would show
-/// through a translucent tile, so there it's solid.
+/// for the orange (3:1). Where it would not (a client theme's stronger grey
+/// over a lighter rail), a shade darker than the rail instead; over the Light
+/// theme's pale rail, white. On see-through glass whatever is behind the
+/// window would show through a translucent tile, so there it's solid.
 fn resting(t: &Theme) -> Color32 {
     if t.light {
         return Color32::WHITE;
@@ -70,7 +70,7 @@ fn resting(t: &Theme) -> Color32 {
     if t.glass {
         return Color32::from_rgb(0x2b, 0x2b, 0x30);
     }
-    let grey = crate::style::rgba(150, 150, 160, 51);
+    let grey = super::sidebar::rail_tile(t);
     let under = t.bg_tertiary;
     let k = 1.0 - grey.a() as f32 / 255.0;
     let on = |g: u8, u: u8| (g as f32 + u as f32 * k).round() as u8;

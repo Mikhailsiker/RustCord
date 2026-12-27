@@ -937,6 +937,8 @@ fn encode_loop(
             // The old capture ends before the new one starts: Windows 10 duplicates a screen
             // for one capture at a time.
             drop(capture);
+            // What waits of its sound isn't sent under the new picture.
+            audio_epoch.fetch_add(1, Ordering::AcqRel);
             let started = Capturing::start(next, shared, audio.clone());
             if started.is_ok() {
                 shared.followed.store(0, Ordering::Release);
@@ -964,6 +966,7 @@ fn encode_loop(
             #[cfg(target_os = "windows")]
             {
                 drop(capture);
+                audio_epoch.fetch_add(1, Ordering::AcqRel);
                 let over = || stop.load(Ordering::Acquire) || send.is_closed();
                 match resume.again(&mut settings, shared, &audio, over)? {
                     Some(again) => capture = again,
@@ -973,9 +976,7 @@ fn encode_loop(
             }
         }
         if switched {
-            // A new size or rate needs a new encoder, which starts with a keyframe; system
-            // audio from the old capture is left behind.
-            audio_epoch.fetch_add(1, Ordering::AcqRel);
+            // A new size or rate needs a new encoder, which starts with a keyframe.
             preview
                 .stats
                 .set_size(settings.width as usize, settings.height as usize);

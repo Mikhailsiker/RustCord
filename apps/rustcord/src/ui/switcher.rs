@@ -9,7 +9,7 @@ use crate::app::RustCord;
 use crate::store::ChannelRow;
 use crate::style::{bold_font, icon, icon_font};
 use discord::model::{channel_kind, Id};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Key, Rect, RichText, Sense, TextEdit};
+use eframe::egui::{self, pos2, vec2, Align2, FontId, Frame, Key, Margin, Order, Rect, RichText, Sense, Stroke, TextEdit};
 
 /// Where the quick switcher keeps its highlighted result.
 const SWITCHER_SEL: &str = "switcher_sel";
@@ -334,7 +334,13 @@ impl RustCord {
 
         let mut chosen: Option<Target> = None;
         let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
+        // The dimmed app behind it; a click there closes it. (The click on "Find
+        // or start a conversation" that opened this is still this frame's click:
+        // it used to close the switcher at once.)
+        let opened = ctx.data(|d| d.get_temp::<u64>(egui::Id::new("switcher_opened"))).unwrap_or(0);
+        close |= crate::style::backdrop(ctx, "switcher_dim", Order::Foreground, crate::style::scrim(ctx)).clicked() && ctx.cumulative_pass_nr() > opened + 1;
         egui::Window::new("switcher")
+            .order(Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             // As tall as its results (a fixed height of 0 squeezed the list
@@ -343,11 +349,16 @@ impl RustCord {
             .min_width(560.0)
             .max_width(560.0)
             .anchor(Align2::CENTER_TOP, vec2(0.0, 90.0))
-            .frame(Frame::window(&ctx.style()).fill(t.bg_secondary).inner_margin(16.0).rounding(8.0))
+            .frame(Frame::window(&ctx.style()).fill(t.surface_high).stroke(Stroke::new(1.0_f32, t.toast.border)).inner_margin(Margin::symmetric(20.0, 12.0)).rounding(8.0))
             .show(ctx, |ui| {
+                ui.ctx().move_to_top(ui.layer_id());
                 ui.label(RichText::new(crate::i18n::tr(if commands { "Run a command" } else { "Search for servers, channels or DMs" })).font(bold_font(13.0)).color(t.header_secondary));
                 ui.add_space(6.0);
-                let r = ui.add(TextEdit::singleline(&mut sw.query).id(egui::Id::new(SWITCHER_EDIT)).hint_text(crate::i18n::tr("Where would you like to go?")).desired_width(f32::INFINITY).font(FontId::proportional(18.0)).margin(vec2(10.0, 10.0)));
+                // Discord's 70 px field, 12 px in.
+                let (field, _) = ui.allocate_exact_size(vec2(ui.available_width(), 70.0), Sense::hover());
+                ui.painter().rect(field.shrink(0.5), 8.0, t.controls.field, Stroke::new(1.0_f32, t.toast.border));
+                let edit = TextEdit::singleline(&mut sw.query).id(egui::Id::new(SWITCHER_EDIT)).hint_text(crate::i18n::tr("Where would you like to go?")).font(FontId::proportional(18.0)).frame(false).vertical_align(egui::Align::Center);
+                let r = ui.put(field.shrink2(vec2(12.0, 1.0)), edit);
                 r.request_focus();
                 // The highlighted result: ↑ / ↓ move it, as in Discord, and it
                 // goes back to the top when what you typed changes.
@@ -368,8 +379,8 @@ impl RustCord {
                         chosen = Some(*to);
                     }
                 }
-                ui.add_space(8.0);
-                crate::ui::scroll::vertical().max_height(360.0).show(ui, |ui| {
+                ui.add_space(16.0);
+                crate::ui::scroll::vertical().max_height(236.0).show(ui, |ui| {
                     for (i, row) in rows.iter().enumerate() {
                         match row {
                             Row::Header(text) => {
@@ -408,24 +419,18 @@ impl RustCord {
                         }
                     }
                 });
-                // Discord's tip under the results.
+                // Discord's tip under the results, below a hairline.
+                ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, t.border_subtle));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.label(RichText::new(crate::i18n::tr("PROTIP:")).font(bold_font(12.0)).color(Color32::from_rgb(35, 165, 90)));
+                    ui.label(RichText::new(crate::i18n::tr("PROTIP:")).font(bold_font(12.0)).color(t.toast.status_positive));
                     let tip = if commands { "Start with > to run a command." } else { "Start searches with @ # ! * to narrow results." };
                     ui.label(RichText::new(crate::i18n::tr(tip)).size(12.0).color(t.text_muted));
                     if !commands {
                         ui.label(RichText::new(crate::i18n::tr("Start with > to run a command.")).size(12.0).color(t.text_muted));
                     }
                 });
-                // The click on "Find or start a conversation" that opened this is still
-                // this frame's click: it used to close the switcher at once.
-                let opened = ui.data(|d| d.get_temp::<u64>(egui::Id::new("switcher_opened"))).unwrap_or(0);
-                let fresh = ui.ctx().cumulative_pass_nr() <= opened + 1;
-                if !fresh && ui.input(|i| i.pointer.any_click()) && !ui.rect_contains_pointer(ui.max_rect()) {
-                    close = true;
-                }
             });
 
         if let Some(to) = chosen {

@@ -71,11 +71,31 @@ impl IdGen {
     }
 }
 
+/// Dev aid (`RUSTCORD_DEV_RENAME=1`): 8 seconds after start Ferris takes a
+/// new username and display name (GUILD_MEMBER_UPDATE) and Rust Lounge a new
+/// name with an emoji (GUILD_UPDATE), to see open messages, the member list
+/// and DMs follow at once. Another number is the seconds to wait.
+static RENAMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+async fn rename_later(em: Emitter, state: Arc<DemoState>) {
+    let Ok(wait) = crate::diagnostics::dev_var("RUSTCORD_DEV_RENAME") else { return };
+    sleep(Duration::from_secs(wait.parse().ok().filter(|s| *s > 1).unwrap_or(8))).await;
+    // What the fake server says of Ferris from here on has the new name too,
+    // as Discord's answers would: his next message must not undo it.
+    RENAMED.store(true, Ordering::Relaxed);
+    state.rename(&user(FERRIS));
+    dispatch(&em, "GUILD_MEMBER_UPDATE", json!({
+        "guild_id": G_RUST.to_string(), "user": user(FERRIS), "nick": null, "roles": member_roles(FERRIS, G_RUST),
+    }));
+    dispatch(&em, "GUILD_UPDATE", json!({ "id": G_RUST.to_string(), "name": "Crab Lounge 🦀", "icon": null }));
+}
+
 fn user(id: u64) -> Value {
     // The legacy discriminator only picks which of Discord's default avatars is used.
     let (username, global, bot, disc) = match id {
         ME => ("you", "You", false, "0001"),
         // (avatars stay Discord's defaults in the demo)
+        FERRIS if RENAMED.load(Ordering::Relaxed) => ("captain.crab", "Captain Crab", false, "0004"),
         FERRIS => ("ferris", "Ferris", false, "0004"),
         CLIPPY => ("clippy", "Clippy", false, "0003"),
         CORRO => ("corro", "Corro the Unsafe Rusturchin", false, "0005"),
@@ -1428,6 +1448,23 @@ impl DemoState {
         }
     }
 
+    /// `user` as the author of everything of theirs already said.
+    fn rename(&self, user: &Value) {
+        let theirs = |v: &mut Value| {
+            for at in ["/author", "/referenced_message/author"] {
+                if let Some(a) = v.pointer_mut(at).filter(|a| a["id"] == user["id"]) {
+                    *a = user.clone();
+                }
+            }
+        };
+        if let Ok(mut m) = self.messages.lock() {
+            m.values_mut().for_each(theirs);
+        }
+        if let Ok(mut p) = self.pins.lock() {
+            p.values_mut().flatten().for_each(theirs);
+        }
+    }
+
     fn get(&self, id: Id) -> Option<Value> {
         self.messages.lock().ok()?.get(&id.0).cloned()
     }
@@ -1519,6 +1556,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     started = true;
                     tokio::spawn(live_script(em.clone(), ids.clone(), state.clone()));
                     tokio::spawn(big::traffic(em.clone()));
+                    tokio::spawn(rename_later(em.clone(), state.clone()));
                     if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
                         tokio::spawn(group_call(em.clone()));
                     }

@@ -86,11 +86,10 @@ impl Editor {
     }
 
     pub(super) fn open(ctx: &egui::Context, upload: &PendingUpload) -> Option<Self> {
-        let UploadData::Memory(bytes) = &upload.data else { return None };
         if !upload.is_image { return None; }
-        let bytes = bytes.clone();
+        let file = upload.to_upload();
         let limit = ctx.input(|i| i.max_texture_side) as u32;
-        let job = std::thread::Builder::new().spawn(move || read(&bytes, limit)).ok()?;
+        let job = std::thread::Builder::new().spawn(move || read(&file.read_all().ok()?, limit)).ok()?;
         Some(Self { source: upload.uri.clone(), job: Some(Job::Read(job)), canvas: None, details: false, failed: false })
     }
 

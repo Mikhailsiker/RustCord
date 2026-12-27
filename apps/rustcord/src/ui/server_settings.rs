@@ -5,7 +5,6 @@
 //! `RustCord::api` (tags "ss:*").
 
 use super::button::Look as Btn;
-use super::toggle_switch;
 use crate::i18n::{tr, trf};
 use crate::app::RustCord;
 use crate::store::Store;
@@ -2715,7 +2714,7 @@ impl RustCord {
                 let edit_id = egui::Id::new(("ss_emoji_name", id.0));
                 let editing = st.emoji_edit.as_ref().is_some_and(|(eid, _)| *eid == id);
                 if editing {
-                    ui.painter().rect(name_rect, 8.0, Color32::from_black_alpha(31), Stroke::new(1.0_f32, t.text_link));
+                    ui.painter().rect(name_rect, 8.0, t.controls.field, Stroke::new(1.0_f32, t.accent));
                     let mut done = false;
                     if let Some((_, text)) = st.emoji_edit.as_mut() {
                         let r = ui.put(
@@ -2736,7 +2735,7 @@ impl RustCord {
                     let sense = if can { Sense::click() } else { Sense::hover() };
                     let r = ui.interact(name_rect, egui::Id::new(("ss_emoji_name_btn", id.0)), sense);
                     if can && r.hovered() {
-                        ui.painter().rect(name_rect, 8.0, Color32::from_black_alpha(31), Stroke::new(1.0_f32, overlay(0.2)));
+                        ui.painter().rect(name_rect, 8.0, t.controls.field, Stroke::new(1.0_f32, t.toast.border));
                     }
                     let p = ui.painter_at(name_rect);
                     p.text(pos2(name_rect.left() + 8.0, name_rect.center().y), Align2::LEFT_CENTER, format!(":{name}:"), FontId::proportional(15.0), t.text_normal);
@@ -3313,7 +3312,7 @@ impl RustCord {
             Target::Server(_) => (String::new(), false),
         };
         let mut close = false;
-        close |= crate::style::backdrop(ctx, "ss_modal_dim", Order::Tooltip, 170).clicked();
+        close |= crate::style::backdrop(ctx, "ss_modal_dim", Order::Tooltip, crate::style::scrim(ctx)).clicked();
         let Some(modal) = st.modal.as_mut() else { return };
         egui::Area::new(egui::Id::new("ss_modal")).order(Order::Tooltip).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             ui.ctx().move_to_top(ui.layer_id());
@@ -3479,9 +3478,9 @@ fn empty_state(ui: &mut Ui, t: &Theme, heading: &str, text: &str) {
 #[allow(clippy::too_many_arguments)]
 fn input(ui: &mut Ui, t: &Theme, id: egui::Id, text: &mut String, hint: &str, rows: usize, limit: usize, width: f32) -> Response {
     let out = Frame::none()
-        .fill(Color32::from_black_alpha(31))
+        .fill(t.controls.field)
         .rounding(8.0)
-        .stroke(Stroke::new(1.0_f32, overlay(0.2)))
+        .stroke(Stroke::new(1.0_f32, t.toast.border))
         .inner_margin(Margin::symmetric(10.0, 8.0))
         .show(ui, |ui| {
             // (Emoji in a name or topic show as pictures.)
@@ -3492,7 +3491,7 @@ fn input(ui: &mut Ui, t: &Theme, id: egui::Id, text: &mut String, hint: &str, ro
             .response
         });
     if out.inner.has_focus() {
-        ui.painter().rect_stroke(out.response.rect, 8.0, Stroke::new(1.0_f32, t.text_link));
+        ui.painter().rect_stroke(out.response.rect, 8.0, Stroke::new(1.0_f32, t.accent));
     }
     out.inner
 }
@@ -3740,7 +3739,7 @@ fn switch_row(ui: &mut Ui, t: &Theme, label: &str, desc: Option<&str>, on: &mut 
             }
         });
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-            changed = toggle_switch(ui, on, t).changed();
+            changed = super::settings::switch(ui, t, on).changed();
         });
     });
     ui.add_space(12.0);
@@ -3860,8 +3859,6 @@ fn notch_slider(ui: &mut Ui, t: &Theme, values: &[u32], value: &mut u32, label: 
     }
     let ty = if every_label { rect.top() + 12.0 } else { rect.top() + 30.0 };
     let painter = ui.painter();
-    painter.rect_filled(Rect::from_min_max(pos2(x0, ty - 4.0), pos2(x1, ty + 4.0)), 4.0, overlay(0.24));
-    painter.rect_filled(Rect::from_min_max(pos2(x0, ty - 4.0), pos2(x_of(idx).max(x0 + 8.0), ty + 4.0)), 4.0, t.accent);
     if every_label {
         for (i, v) in values.iter().enumerate() {
             let x = x_of(i);
@@ -3875,8 +3872,7 @@ fn notch_slider(ui: &mut Ui, t: &Theme, values: &[u32], value: &mut u32, label: 
         let cx = x_of(idx).min(x1 - 24.0).max(x0 + 24.0);
         painter.text(pos2(cx, rect.top() + 9.0), Align2::CENTER_CENTER, label(values[idx]), bold_font(13.0), t.header_primary);
     }
-    let knob = Rect::from_center_size(pos2(x_of(idx), ty), vec2(10.0, 24.0));
-    painter.rect(knob, 3.0, Color32::WHITE, Stroke::new(1.0_f32, Color32::from_black_alpha(60)));
+    super::settings::slider_bar(ui, t, Rect::from_center_size(pos2((x0 + x1) / 2.0, ty), vec2(x1 - x0, 24.0)), x_of(idx));
     if resp.hovered() || resp.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -3932,7 +3928,8 @@ fn tri(ui: &mut Ui, t: &Theme, id: egui::Id, state: i8) -> Option<i8> {
 fn save_bar(ui: &mut Ui, t: &Theme, st: &mut Ss, acts: &mut Vec<Act>, area: Rect, now: f64) {
     let since = now - st.nag_at;
     let nag = since < 0.9;
-    let shake = if nag { ((since * 45.0).sin() * 7.0 * (1.0 - since / 0.9)) as f32 } else { 0.0 };
+    let still = super::REDUCED_MOTION.load(Ordering::Relaxed);
+    let shake = if nag && !still { ((since * 45.0).sin() * 7.0 * (1.0 - since / 0.9)) as f32 } else { 0.0 };
     let bar = area.translate(vec2(shake, 0.0));
     let shadow = Shadow { offset: vec2(0.0, 6.0), blur: 20.0, spread: 0.0, color: Color32::from_black_alpha(120) };
     ui.painter().add(shadow.as_shape(bar, 8.0));

@@ -206,7 +206,7 @@ fn modal(ctx: &egui::Context, t: &Theme, id: &str, title: &str, width: f32, clic
     let screen = ctx.screen_rect();
     egui::Area::new(egui::Id::new((id, "dim"))).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
         let (_, r) = ui.allocate_exact_size(screen.size(), Sense::click());
-        ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(170));
+        ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(crate::style::scrim(ui.ctx())));
         // (The dim itself: a click in a drop-down or date picker isn't one.)
         open &= !(click_off && r.clicked() && !ctx.memory(|m| m.any_popup_open()));
     });
@@ -1269,7 +1269,7 @@ impl RustCord {
                     upload.spoiler = d.spoiler || name.starts_with("SPOILER_");
                     upload.description = d.description;
                     if let Some(bytes) = encoded {
-                        ctx.forget_image(&upload.uri);
+                        crate::net_images::detach_picture(ctx, &upload.uri);
                         super::picture_editor::replace(upload, bytes);
                     }
                 }
@@ -1544,40 +1544,47 @@ impl RustCord {
                     }
                     let (votes, mine) = poll.votes(a.answer_id);
                     let picked = sel.contains(&a.answer_id);
-                    let (row, resp) = ui.allocate_exact_size(vec2(w - 32.0, 46.0), Sense::click());
+                    let (row, resp) = ui.allocate_exact_size(vec2(w - 32.0, 50.0), Sense::click());
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     let p = ui.painter();
                     if results {
                         if resp.clicked() {
                             actions.push(UiAction::OpenVotes { channel: m.channel_id, msg: m.id, answer: Some(a.answer_id) });
                         }
-                        p.rect_filled(row, 8.0, overlay(0.05));
+                        p.rect_filled(row, 8.0, overlay(0.08));
                         let pct = if total == 0 { 0.0 } else { votes as f32 / total as f32 };
                         if pct > 0.0 {
                             let fill = Rect::from_min_size(row.min, vec2(row.width() * pct, row.height()));
-                            let c = if mine { t.accent.gamma_multiply(0.45) } else if closed && votes == top { overlay(0.18) } else { overlay(0.1) };
+                            // --polls-voted-fill, --polls-victor-fill, --interactive-background-active.
+                            let c = if mine { t.accent_alpha(51) } else if closed && votes == top { t.toast.status_positive.gamma_multiply(0.2) } else { t.bg_selected };
                             p.rect_filled(fill, 8.0, c);
                         }
                         if mine {
-                            p.rect_stroke(row, 8.0, Stroke::new(1.5_f32, t.accent));
+                            p.rect_stroke(row, 8.0, Stroke::new(1.0_f32, t.accent));
+                        } else if closed && votes == top && votes > 0 {
+                            p.rect_stroke(row, 8.0, Stroke::new(1.0_f32, t.toast.status_positive));
                         }
                     } else {
-                        p.rect_filled(row, 8.0, if resp.hovered() { overlay(0.1) } else { overlay(0.05) });
+                        // --background-mod-muted; hovered, a --border-strong edge.
+                        p.rect_filled(row, 8.0, overlay(0.08));
                         if picked {
-                            p.rect_stroke(row, 8.0, Stroke::new(1.5_f32, t.accent));
+                            p.rect_stroke(row, 8.0, Stroke::new(1.0_f32, t.accent));
+                        } else if resp.hovered() {
+                            p.rect_stroke(row, 8.0, Stroke::new(1.0_f32, overlay(0.44)));
                         }
                     }
-                    let mut x = row.left() + 14.0;
+                    let mut x = row.left() + 16.0;
                     if let Some(url) = a.poll_media.emoji.as_ref().and_then(reaction_image) {
-                        super::paint_contained(ui, Rect::from_center_size(pos2(x + 11.0, row.center().y), vec2(22.0, 22.0)), egui::Image::new(url));
-                        x += 32.0;
+                        super::paint_contained(ui, Rect::from_center_size(pos2(x + 12.0, row.center().y), vec2(24.0, 24.0)), egui::Image::new(url));
+                        // (2 px of margin and the row's 8 px gap.)
+                        x += 34.0;
                     }
                     let right_w = if results { 120.0 } else { 36.0 };
                     let g = ui.painter().layout(a.poll_media.text.clone().unwrap_or_default(), bold_font(15.0), t.header_primary, row.right() - right_w - x);
                     ui.painter().galley(pos2(x, row.center().y - g.size().y / 2.0), g, t.header_primary);
                     if results {
                         let pct = if total == 0 { 0 } else { (votes as f32 * 100.0 / total as f32).round() as u32 };
-                        let r = ui.painter().text(pos2(row.right() - 14.0, row.center().y), Align2::RIGHT_CENTER, format!("{pct}%"), bold_font(14.0), t.header_primary);
+                        let r = ui.painter().text(pos2(row.right() - 16.0, row.center().y), Align2::RIGHT_CENTER, format!("{pct}%"), bold_font(14.0), t.header_primary);
                         let label = if votes == 1 { crate::i18n::tr("1 vote").to_string() } else { crate::i18n::trf("{total} votes", &[("total", &votes)]) };
                         let r2 = ui.painter().text(pos2(r.left() - 8.0, row.center().y), Align2::RIGHT_CENTER, label, FontId::proportional(13.0), t.text_muted);
                         if mine {
@@ -1612,7 +1619,7 @@ impl RustCord {
                         }
                     }
                 }
-                ui.add_space(14.0);
+                ui.add_space(16.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let votes = if total == 1 { crate::i18n::tr("1 vote").to_string() } else { crate::i18n::trf("{total} votes", &[("total", &total)]) };

@@ -83,8 +83,11 @@ pub fn thin_bar() -> ScrollStyle {
         dormant_background_opacity: 0.0,
         active_background_opacity: 0.0,
         interact_background_opacity: 0.0,
-        active_handle_opacity: 0.45,
-        interact_handle_opacity: 0.6,
+        // The bar is painted in the icon colour, a brighter one under the
+        // pointer. At these strengths both come out close to
+        // --scrollbar-thin-thumb, which does not light up when hovered.
+        active_handle_opacity: 0.5,
+        interact_handle_opacity: 0.35,
         ..ScrollStyle::floating()
     }
 }

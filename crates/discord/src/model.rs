@@ -380,6 +380,11 @@ pub struct GuildProfile {
     pub traits: Vec<GuildTrait>,
     /// The games the server plays (Server Profile → Games, at most 20).
     pub game_application_ids: Vec<Id>,
+    /// What the badge beside its name depends on.
+    #[serde(deserialize_with = "null_default")]
+    pub features: Vec<String>,
+    pub premium_subscription_count: Option<u32>,
+    pub premium_tier: Option<u8>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

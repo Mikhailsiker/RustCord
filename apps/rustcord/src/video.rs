@@ -107,6 +107,12 @@ const KEEP_BYTES: usize = 12 << 20;
 /// early.)
 const UNSEEN: Duration = Duration::from_millis(250);
 
+/// A clip's still that nothing has shown for this long goes too, as its
+/// texture does. A closed picker's textures are dropped without their clips
+/// (see `net_images::drop_used_between`), so nothing else led back to the
+/// stills: every GIF ever browsed left one behind for good.
+const STILL_TTL: Duration = Duration::from_secs(45);
+
 /// Decode jobs: (url, file bytes).
 static JOBS: OnceLock<Mutex<Sender<(String, Arc<[u8]>)>>> = OnceLock::new();
 static CTX: OnceLock<egui::Context> = OnceLock::new();
@@ -722,9 +728,9 @@ enum State {
     Decoding,
     /// Decoded, and when it last played (see [`IDLE`]).
     Ready(Arc<Clip>, Instant),
-    /// Its frames were released: the still, and whether the clip is wanted
-    /// again and being decoded.
-    Released(Arc<Clip>, bool),
+    /// Its frames were released: the still, whether the clip is wanted again
+    /// and being decoded, and when it was last shown (see [`STILL_TTL`]).
+    Released(Arc<Clip>, bool, Instant),
     Failed(String),
 }
 
@@ -757,7 +763,7 @@ pub fn install(ctx: &egui::Context) {
             let Some((key, bytes)) = job else { return };
             // Forgotten while it waited (its picker or popout closed, the
             // memory flush): not decoded at all.
-            let wanted = LOADER.get().and_then(|l| l.clips.lock().ok()).is_some_and(|c| matches!(c.get(&key), Some(State::Decoding | State::Released(_, true))));
+            let wanted = LOADER.get().and_then(|l| l.clips.lock().ok()).is_some_and(|c| matches!(c.get(&key), Some(State::Decoding | State::Released(_, true, _))));
             if !wanted {
                 continue;
             }
@@ -791,7 +797,7 @@ pub fn install(ctx: &egui::Context) {
             if let Some(l) = LOADER.get() {
                 if let Ok(mut c) = l.clips.lock() {
                     // Only if not forgotten meanwhile.
-                    if matches!(c.get(&key), Some(State::Decoding | State::Released(_, true))) {
+                    if matches!(c.get(&key), Some(State::Decoding | State::Released(_, true, _))) {
                         c.insert(key, state);
                     }
                 }
@@ -990,12 +996,16 @@ fn frame_of(ctx: &egui::Context, url: &str, playing: bool, own_clock: Option<(u6
         let mut clips = loader.clips.lock().ok()?;
         match clips.get_mut(url) {
             Some(State::Ready(c, played)) => {
-                if playing {
+                // (One frame never plays: it counts as played while shown.)
+                if playing || c.len() <= 1 {
                     *played = Instant::now();
                 }
                 Look::Clip(c.clone(), false)
             }
-            Some(State::Released(c, decoding)) => Look::Clip(c.clone(), playing && !*decoding),
+            Some(State::Released(c, decoding, shown)) => {
+                *shown = Instant::now();
+                Look::Clip(c.clone(), playing && !*decoding)
+            }
             // Not playing (the window isn't focused, animations are off, the
             // pointer isn't on it): the caller shows its still. Nothing is
             // downloaded or decoded for a clip until it is actually to play;
@@ -1121,7 +1131,7 @@ pub fn release_idle() {
             continue;
         }
         if played.elapsed() >= IDLE {
-            *state = State::Released(Arc::new(clip.still()), false);
+            *state = State::Released(Arc::new(clip.still()), false, Instant::now());
             continue;
         }
         kept += clip.byte_size();
@@ -1137,9 +1147,32 @@ pub fn release_idle() {
         if let Some(state) = clips.get_mut(&key) {
             if let State::Ready(clip, _) = state {
                 kept -= clip.byte_size();
-                *state = State::Released(Arc::new(clip.still()), false);
+                *state = State::Released(Arc::new(clip.still()), false, Instant::now());
             }
         }
+    }
+}
+
+/// Drop the stills, and the clips of a single frame, that nothing has shown
+/// for [`STILL_TTL`]. `paused`: time with nothing drawn at all, which doesn't
+/// count, so a window back from the tray still has what is on screen.
+pub fn drop_unshown_stills(paused: Duration) {
+    let Some(loader) = LOADER.get() else { return };
+    let Ok(mut clips) = loader.clips.lock() else { return };
+    clips.retain(|_, state| !state.unshown(paused));
+}
+
+impl State {
+    /// Whether this is a still nothing has shown for [`STILL_TTL`], once
+    /// `paused` is taken off.
+    fn unshown(&mut self, paused: Duration) -> bool {
+        let shown = match self {
+            Self::Released(_, false, shown) => shown,
+            Self::Ready(clip, played) if clip.len() <= 1 => played,
+            _ => return false,
+        };
+        *shown += paused;
+        shown.elapsed() >= STILL_TTL
     }
 }
 
@@ -1149,7 +1182,7 @@ impl VideoLoader {
     fn redecode(&self, ctx: &egui::Context, url: &str) {
         let Ok(BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(clip_source(url)) else { return };
         let Ok(mut clips) = self.clips.lock() else { return };
-        let Some(State::Released(_, decoding)) = clips.get_mut(url) else { return };
+        let Some(State::Released(_, decoding, _)) = clips.get_mut(url) else { return };
         if *decoding {
             return;
         }
@@ -1168,7 +1201,7 @@ impl ImageLoader for VideoLoader {
         {
             let clips = self.clips.lock().map_err(|_| LoadError::Loading("poisoned".into()))?;
             match clips.get(base) {
-                Some(State::Ready(c, _) | State::Released(c, _)) => {
+                Some(State::Ready(c, _) | State::Released(c, ..)) => {
                     return Ok(ImagePoll::Ready { image: c.image(idx) });
                 }
                 Some(State::Decoding) => return Ok(ImagePoll::Pending { size: None }),
@@ -1213,7 +1246,7 @@ impl ImageLoader for VideoLoader {
             .map(|c| {
                 c.values()
                     .map(|s| match s {
-                        State::Ready(clip, _) | State::Released(clip, _) => clip.byte_size(),
+                        State::Ready(clip, _) | State::Released(clip, ..) => clip.byte_size(),
                         _ => 0,
                     })
                     .sum()
@@ -2962,6 +2995,19 @@ fn triangle_taps(from: usize, to: usize) -> Vec<(usize, Vec<f32>)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stills_nobody_shows_are_dropped() {
+        use super::{Clip, Frames, State, STILL_TTL};
+        use std::{sync::Arc, time::{Duration, Instant}};
+        let clip = Arc::new(Clip { frames: vec![Arc::new(eframe::egui::ColorImage::default())], packed: Frames::default(), ends_ms: vec![0] });
+        let Some(long_ago) = Instant::now().checked_sub(STILL_TTL) else { return };
+        assert!(State::Released(clip.clone(), false, long_ago).unshown(Duration::ZERO));
+        assert!(State::Ready(clip.clone(), long_ago).unshown(Duration::ZERO), "a clip of one frame");
+        assert!(!State::Released(clip.clone(), true, long_ago).unshown(Duration::ZERO), "being decoded again");
+        assert!(!State::Released(clip.clone(), false, long_ago).unshown(Duration::from_secs(10)), "the window was hidden meanwhile");
+        assert!(!State::Released(clip, false, Instant::now()).unshown(Duration::ZERO));
+    }
+
     use super::*;
 
     /// Files whose audio tracks each have their own sample rate, one track

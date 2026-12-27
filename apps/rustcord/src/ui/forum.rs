@@ -150,9 +150,8 @@ fn media_thumb(ui: &Ui, t: &Theme, u: &PendingUpload, r: Rect) {
         return;
     }
     ui.painter().rect_filled(r, rounding, overlay(0.12));
-    if let (true, discord::model::UploadData::Memory(bytes)) = (u.is_image, &u.data) {
-        ui.ctx().include_bytes(u.uri.clone(), egui::load::Bytes::Shared(bytes.clone()));
-        super::paint_cover(ui, r, &u.uri, rounding);
+    if let Some(picture) = u.preview(ui.ctx(), r.size()) {
+        super::paint_cover(ui, r, picture.uri().unwrap_or_default(), rounding);
         return;
     }
     super::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.center().x, r.top() + 32.0), vec2(28.0, 28.0)), icon::FILE, t.interactive_normal);
@@ -426,16 +425,19 @@ fn post_card(ui: &mut Ui, t: &Theme, c: &Card) -> Response {
     if !ui.is_rect_visible(rect) {
         return resp;
     }
-    // (A translucent lift, so a client theme's gradient still shows through:
-    // Discord's card is a shade above the page, the open post's more so.)
-    let (fill, border) = if c.open {
-        (overlay(0.10), t.interactive_muted)
+    // --background-base-low, as in the gallery (a client theme's gradient
+    // shows through); the pointer and the open post lift it.
+    let (lift, border) = if c.open {
+        (0.10, t.interactive_muted)
     } else if resp.hovered() {
-        (overlay(0.08), t.interactive_muted)
+        (0.06, t.interactive_muted)
     } else {
-        (overlay(0.04), t.border_subtle)
+        (0.0, t.border_subtle)
     };
-    ui.painter().rect(rect, 12.0, fill, Stroke::new(1.0_f32, border));
+    ui.painter().rect(rect, 12.0, t.page(t.bg_secondary_alt), Stroke::new(1.0_f32, border));
+    if lift > 0.0 {
+        ui.painter().rect_filled(rect.shrink(0.5), 11.5, overlay(lift));
+    }
 
     let left = rect.left() + 11.0;
     let right = rect.right() - 11.0 - if c.thumb.is_some() { 84.0 } else { 0.0 };

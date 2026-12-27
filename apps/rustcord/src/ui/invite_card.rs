@@ -15,6 +15,7 @@
 //! an invite that doesn't work.
 
 use super::chat::UiAction;
+use super::guild_badge;
 use crate::app::RustCord;
 use crate::backend::Command;
 use crate::features::AddServerRequest;
@@ -458,6 +459,20 @@ impl RustCord {
         }
     }
 
+    /// The badge after an invite's server name: from what RustCord knows of
+    /// the server when it is one of yours, else from the invite's features.
+    fn invite_badge(&self, g: &invites::InviteGuild, profile: Option<&discord::model::GuildProfile>) -> Option<(guild_badge::Traits, guild_badge::GuildBadge)> {
+        match self.store.guilds.get(&g.id) {
+            Some(gs) => guild_badge::Traits::with_badge(&gs.guild),
+            // (The invite's server profile may say what its server leaves out.)
+            None => {
+                let features = profile.map(|p| &p.features).filter(|_| g.features.is_empty()).unwrap_or(&g.features);
+                let boosts = g.boosts.or(profile.and_then(|p| p.premium_subscription_count));
+                guild_badge::Traits::from_card(features, boosts, g.tier.or(profile.and_then(|p| p.premium_tier)))
+            }
+        }
+    }
+
     /// You're in this server (not just previewing it).
     pub(super) fn member_of(&self, guild: Id) -> bool {
         self.store.guilds.contains_key(&guild) && !self.store.lurking.contains(&guild)
@@ -486,7 +501,12 @@ impl RustCord {
             "Join"
         };
         // Measured first: the card is painted in one piece.
-        let name = line(ui, p.name.clone(), bold_font(16.0), t.header_primary, inner - if p.tag.is_some() { 70.0 } else { 0.0 });
+        // (The badge and the tag keep their room; a long name is cut.)
+        let badge = inv.guild.as_ref().and_then(|g| self.invite_badge(g, inv.profile.as_ref()));
+        let badge_w = if badge.is_some() { guild_badge::AFTER_NAME } else { 0.0 };
+        let tag = p.tag.as_deref().filter(|tag| !tag.is_empty());
+        let tag_w = tag.map_or(0.0, |tag| 4.0 + super::tag_adopt::tag_chip_width(ui.painter(), tag, p.badge_hash.is_some(), 14.0, 12.0));
+        let name = line(ui, p.name.clone(), bold_font(16.0), t.header_primary, inner - badge_w - tag_w);
         let description = (!p.description.is_empty()).then(|| text(ui, p.description.clone(), FontId::proportional(14.0), t.header_secondary, inner));
         let traits = trait_rows(ui, t, &p.traits, inner);
         let mut body = 0.0;
@@ -522,10 +542,13 @@ impl RustCord {
         // Header.
         let mut y = banner.bottom() + 36.0 + 8.0;
         let x = rect.left() + 16.0;
-        let name_w = name.size().x;
+        let name_size = name.size();
         ui.painter().galley(pos2(x, y), name, t.header_primary);
-        if let Some(tag) = p.tag.as_deref() {
-            super::tag_adopt::tag_chip(ui, ui.painter(), t, pos2(x + name_w + 6.0, y + 2.0), tag, p.badge_url().as_deref(), 14.0, 12.0);
+        if let Some(badge) = badge {
+            guild_badge::paint_after_name(ui, t, pos2(x + name_size.x, y + name_size.y / 2.0), badge);
+        }
+        if let Some(tag) = tag {
+            super::tag_adopt::tag_chip(ui, ui.painter(), t, pos2(x + name_size.x + badge_w + 4.0, y + 2.0), tag, p.badge_url().as_deref(), 14.0, 12.0);
         }
         y += 20.0 + 4.0;
         counts(ui, pos2(x, y), p.online_count, p.member_count, t.header_secondary, inner);
@@ -611,12 +634,21 @@ impl RustCord {
             (Some(c), true) => (c.name.clone().unwrap_or_default(), Some(crate::i18n::trf("in {guildName}", &[("guildName", &g.name)]))),
             _ => (g.name.clone(), None),
         };
-        ui.painter().galley(pos2(info_x, row + 8.0), line(ui, title, bold_font(16.0), t.header_primary, info_w), t.header_primary);
+        // The badge follows the server's name, wherever that is: the title,
+        // or "in <server>" under a voice channel's name.
+        let badge = self.invite_badge(g, inv.profile.as_ref());
+        let name_line = |s: String, y: f32, font: FontId, color: Color32, badge: Option<(guild_badge::Traits, guild_badge::GuildBadge)>| {
+            let g = line(ui, s, font, color, info_w - if badge.is_some() { guild_badge::AFTER_NAME } else { 0.0 });
+            let end = pos2(info_x + g.size().x, y + g.size().y / 2.0);
+            ui.painter().galley(pos2(info_x, y), g, color);
+            if let Some(badge) = badge {
+                guild_badge::paint_after_name(ui, t, end, badge);
+            }
+        };
+        name_line(title, row + 8.0, bold_font(16.0), t.header_primary, badge.filter(|_| detail_channel.is_none()));
         let detail_y = row + 8.0 + 22.0;
         match detail_channel {
-            Some(s) => {
-                ui.painter().galley(pos2(info_x, detail_y), line(ui, s, FontId::proportional(14.0), t.interactive_normal, info_w), t.interactive_normal);
-            }
+            Some(s) => name_line(s, detail_y, FontId::proportional(14.0), t.interactive_normal, badge),
             None if inv.members.unwrap_or(0) >= 5 || inv.online.unwrap_or(0) > 0 => {
                 counts(ui, pos2(info_x, detail_y), inv.online.unwrap_or(0), inv.members.unwrap_or(0), t.interactive_normal, info_w);
             }
@@ -736,7 +768,7 @@ impl RustCord {
         let backdrop = egui::Area::new(egui::Id::new("invite_window_dim")).order(egui::Order::Tooltip).fixed_pos(screen.min).show(ctx, |ui| {
             ui.set_opacity(fade);
             let (_, r) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(178));
+            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(crate::style::scrim(ui.ctx())));
             r.clicked()
         });
         let body = egui::Area::new(egui::Id::new("invite_window")).order(egui::Order::Tooltip).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {

@@ -695,7 +695,7 @@ impl RustCord {
         let pos = pos2(bar.right() - 4.0 - LIST_W, bar.bottom() + 8.0);
         let area = egui::Area::new(egui::Id::new("search_suggest")).order(Order::Foreground).fixed_pos(pos).constrain(true).show(ctx, |ui| {
             egui::Frame::none()
-                .fill(t.bg_floating)
+                .fill(t.surface_high)
                 .stroke(Stroke::new(1.0_f32, t.border_subtle))
                 .rounding(8.0)
                 .shadow(egui::epaint::Shadow { offset: vec2(0.0, 12.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(61) })

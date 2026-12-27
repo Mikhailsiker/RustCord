@@ -518,6 +518,53 @@ fn soon(planned: &mut Option<Instant>, now: Instant) -> Duration {
     at - now
 }
 
+/// Gateway dispatches that change something visible and share the 100 ms
+/// coalesced repaint window rather than waiting for the once-a-second tick.
+fn is_coalesced_dispatch(name: &str) -> bool {
+    matches!(
+        name,
+        "MESSAGE_CREATE"
+            | "MESSAGE_UPDATE"
+            | "MESSAGE_DELETE"
+            | "MESSAGE_DELETE_BULK"
+            | "MESSAGE_ACK"
+            | "TYPING_START"
+            | "CHANNEL_CREATE"
+            | "CHANNEL_UPDATE"
+            | "CHANNEL_DELETE"
+            | "CHANNEL_RECIPIENT_ADD"
+            | "CHANNEL_RECIPIENT_REMOVE"
+            | "THREAD_CREATE"
+            | "THREAD_UPDATE"
+            | "THREAD_DELETE"
+            | "CHANNEL_PINS_UPDATE"
+            | "GUILD_CREATE"
+            | "GUILD_UPDATE"
+            | "GUILD_DELETE"
+            | "GUILD_MEMBER_UPDATE"
+            | "GUILD_MEMBERS_CHUNK"
+            | "GUILD_MEMBER_LIST_UPDATE"
+            | "USER_UPDATE"
+            | "VOICE_STATE_UPDATE"
+            | "VOICE_SERVER_UPDATE"
+            | "CALL_CREATE"
+            | "CALL_UPDATE"
+            | "CALL_DELETE"
+            | "STREAM_CREATE"
+            | "STREAM_SERVER_UPDATE"
+            | "STREAM_UPDATE"
+            | "STREAM_DELETE"
+            | "RELATIONSHIP_ADD"
+            | "RELATIONSHIP_UPDATE"
+            | "RELATIONSHIP_REMOVE"
+            | "INTERACTION_FAILURE"
+            | "MESSAGE_POLL_VOTE_ADD"
+            | "MESSAGE_POLL_VOTE_REMOVE"
+            | "SAVED_MESSAGE_CREATE"
+            | "SAVED_MESSAGE_DELETE"
+    ) || name.starts_with("MESSAGE_REACTION")
+}
+
 /// Sends events to the app. Events of a session carry its number
 /// (see `Command::Login`); the rest (Rich Presence) none.
 #[derive(Clone)]
@@ -550,17 +597,9 @@ impl Emitter {
         let delay = match &e {
             Event::Gateway(GatewayEvent::Dispatch { name, data }) => match name.as_str() {
                 "READY" | "READY_SUPPLEMENTAL" | "RESUMED" | "VOICE_CHANNEL_EFFECT_SEND" | "APPLICATION_COMMAND_AUTOCOMPLETE_RESPONSE" => Some(Duration::ZERO),
-                "MESSAGE_CREATE" | "MESSAGE_UPDATE" | "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" | "MESSAGE_ACK"
-                | "TYPING_START" | "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "CHANNEL_DELETE" | "CHANNEL_RECIPIENT_ADD" | "CHANNEL_RECIPIENT_REMOVE" | "THREAD_CREATE" | "THREAD_UPDATE" | "THREAD_DELETE" | "CHANNEL_PINS_UPDATE"
-                | "GUILD_CREATE" | "GUILD_DELETE" | "GUILD_MEMBERS_CHUNK" | "GUILD_MEMBER_LIST_UPDATE"
-                | "VOICE_STATE_UPDATE" | "VOICE_SERVER_UPDATE" | "CALL_CREATE" | "CALL_UPDATE" | "CALL_DELETE"
-                | "STREAM_CREATE" | "STREAM_SERVER_UPDATE" | "STREAM_UPDATE" | "STREAM_DELETE"
-                | "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE"
-                | "RELATIONSHIP_REMOVE" | "INTERACTION_FAILURE" | "MESSAGE_POLL_VOTE_ADD" | "MESSAGE_POLL_VOTE_REMOVE"
-                | "SAVED_MESSAGE_CREATE" | "SAVED_MESSAGE_DELETE" => Some(Self::wait(data)),
-                n if n.starts_with("MESSAGE_REACTION") => Some(Self::wait(data)),
-                // PRESENCE_UPDATE, GUILD_MEMBER_UPDATE, SESSIONS_REPLACE,
-                // settings, role and emoji changes…
+                n if is_coalesced_dispatch(n) => Some(Self::wait(data)),
+                // PRESENCE_UPDATE, SESSIONS_REPLACE, settings, role and emoji
+                // changes…
                 _ => None,
             },
             _ => Some(Duration::ZERO),
@@ -2990,5 +3029,13 @@ mod tests {
         assert_eq!(not_a_theme(StatusCode::OK, b"\xEF\xBB\xBF/* a comment */ .x{}"), None);
         assert_eq!(not_a_theme(StatusCode::OK, b"<!-- .x{color:red} -->"), None);
         assert_eq!(not_a_theme(StatusCode::OK, b""), None);
+    }
+
+    #[test]
+    fn identity_dispatches_share_the_coalesced_repaint_group() {
+        assert!(super::is_coalesced_dispatch("USER_UPDATE"));
+        assert!(super::is_coalesced_dispatch("GUILD_UPDATE"));
+        assert!(super::is_coalesced_dispatch("GUILD_MEMBER_UPDATE"));
+        assert!(!super::is_coalesced_dispatch("PRESENCE_UPDATE"));
     }
 }

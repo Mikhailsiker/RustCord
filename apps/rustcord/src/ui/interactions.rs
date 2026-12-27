@@ -349,7 +349,7 @@ impl RustCord {
         let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
         let mut submit = false;
         let screen = ctx.screen_rect();
-        close |= crate::style::backdrop(ctx, "bot_modal_dim", Order::Foreground, 178).clicked();
+        close |= crate::style::backdrop(ctx, "bot_modal_dim", Order::Foreground, crate::style::scrim(ctx)).clicked();
         egui::Area::new(egui::Id::new("bot_modal")).order(Order::Foreground).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             ui.ctx().move_to_top(ui.layer_id());
             Frame::none()

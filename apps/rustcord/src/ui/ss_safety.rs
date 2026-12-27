@@ -141,7 +141,7 @@ pub(super) fn dialog(ui: &Ui, t: &Theme, key: &str, width: f32, body: impl FnOnc
     let screen = ctx.screen_rect();
     egui::Area::new(marker.with("dim")).order(Order::Foreground).fixed_pos(screen.min).constrain(false).show(&ctx, |ui| {
         let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-        ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(170));
+        ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(crate::style::scrim(ui.ctx())));
         close |= resp.clicked();
     });
     egui::Area::new(marker).order(Order::Foreground).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(&ctx, |ui| {

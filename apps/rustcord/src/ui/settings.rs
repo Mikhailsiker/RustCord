@@ -11,7 +11,7 @@
 
 use super::button::{Button, Size};
 use super::plugin_search;
-use super::{paint_avatar, toggle_switch};
+use super::paint_avatar;
 use crate::app::{RustCord, SettingsTab};
 use crate::dates::Clock;
 use crate::hibernate::GameMode;
@@ -80,7 +80,7 @@ pub(super) fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingD
         SettingKind::Bool { .. } => {
             let mut on = matches!(current, SettingValue::Bool(true));
             ui.horizontal(|ui| {
-                if toggle_switch(ui, &mut on, t).changed() {
+                if switch(ui, t, &mut on).changed() {
                     out = Some(SettingValue::Bool(on));
                 }
                 ui.add_space(6.0);
@@ -310,27 +310,32 @@ pub(super) fn section(ui: &mut Ui, t: &Theme, i: usize, title: &str) {
     ui.add_space(16.0);
 }
 
+/// A switch's size (Discord's).
+const SWITCH: egui::Vec2 = vec2(48.0, 24.0);
+
 /// Discord's switch: blurple when on.
 pub(super) fn switch(ui: &mut Ui, t: &Theme, on: &mut bool) -> egui::Response {
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(40.0, 24.0), Sense::click());
+    let (rect, mut resp) = ui.allocate_exact_size(SWITCH, Sense::click());
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
     }
     let how = ui.ctx().animate_bool(resp.id, *on);
-    let off = overlay(0.24);
-    let bg = Color32::from_rgb(
-        egui::lerp(off.r() as f32..=t.accent.r() as f32, how) as u8,
-        egui::lerp(off.g() as f32..=t.accent.g() as f32, how) as u8,
-        egui::lerp(off.b() as f32..=t.accent.b() as f32, how) as u8,
-    );
-    ui.painter().rect_filled(rect, 12.0, if how > 0.0 { bg } else { off });
-    if !*on {
-        ui.painter().rect_stroke(rect, 12.0, Stroke::new(1.0_f32, t.border_subtle));
-    }
-    let x = egui::lerp((rect.left() + 12.0)..=(rect.right() - 12.0), how);
-    ui.painter().circle_filled(pos2(x, rect.center().y), 8.0, Color32::WHITE);
-    super::switch_mark(ui, pos2(x, rect.center().y), *on, if *on { t.accent } else { Color32::from_gray(110) });
+    let hovered = resp.hovered();
+    // (--switch-background-*, --switch-border-* and --switch-thumb-*.)
+    let (off, off_border, off_thumb, off_mark) = if t.light {
+        (Color32::from_black_alpha(5), Color32::from_black_alpha(if hovered { 112 } else { 41 }), crate::style::rgb(0x62636d), Color32::WHITE)
+    } else {
+        (Color32::from_black_alpha(31), overlay(if hovered { 0.4 } else { 0.2 }), Color32::WHITE, crate::style::rgb(0x2f3035))
+    };
+    let [rest, hover, _] = t.accent_fills();
+    let fill = off.lerp_to_gamma(if hovered { hover } else { rest }, how);
+    let border = off_border.lerp_to_gamma(t.border_subtle, how);
+    ui.painter().rect(rect.shrink(0.5), 12.0, fill, Stroke::new(1.0_f32, border));
+    // The thumb's middle goes from 13 to 36 px, as Discord's does.
+    let thumb = pos2(rect.left() + egui::lerp(13.0..=36.0, how), rect.center().y);
+    ui.painter().circle_filled(thumb, 8.0, off_thumb.lerp_to_gamma(Color32::WHITE, how));
+    super::switch_mark(ui, thumb, *on, if *on { t.accent } else { off_mark });
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -377,10 +382,12 @@ pub(super) fn toggle_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, on: bo
     let mut v = on;
     let mut changed = false;
     ui.horizontal_top(|ui| {
-        let w = ui.available_width() - 56.0;
+        let w = ui.available_width() - SWITCH.x - 16.0;
         row_text(ui, t, title, desc, w, false);
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-            changed = switch(ui, t, &mut v).changed();
+            let resp = switch(ui, t, &mut v);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, resp.enabled(), v, title));
+            changed = resp.changed();
         });
     });
     ui.add_space(16.0);
@@ -464,7 +471,7 @@ pub(super) fn button_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, label:
 fn radio_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, selected: bool) -> bool {
     let (title, desc) = (crate::i18n::tr(title), crate::i18n::tr(desc));
     // (The description may wrap: the row is as tall as it needs.)
-    let desc_galley = (!desc.is_empty()).then(|| ui.painter().layout(desc.to_string(), FontId::proportional(14.0), t.text_muted, ui.available_width() - 32.0));
+    let desc_galley = (!desc.is_empty()).then(|| ui.painter().layout(desc.to_string(), FontId::proportional(14.0), t.header_secondary, ui.available_width() - 32.0));
     let h = desc_galley.as_ref().map_or(26.0, |g| 28.0 + g.size().y);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
     let c = pos2(rect.left() + 10.0, rect.top() + 13.0);
@@ -472,13 +479,15 @@ fn radio_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, selected: bool) ->
         ui.painter().circle_filled(c, 10.0, t.accent);
         ui.painter().circle_filled(c, 4.0, Color32::WHITE);
     } else {
-        ui.painter().circle_stroke(c, 9.0, Stroke::new(1.5_f32, if resp.hovered() { t.header_primary } else { t.interactive_normal }));
+        // (--radio-background-default and --radio-border-default / -hover.)
+        ui.painter().circle(c, 10.0, if t.light { overlay(0.04) } else { Color32::from_black_alpha(20) }, Stroke::new(1.0_f32, overlay(if resp.hovered() { 0.8 } else { 0.64 })));
     }
     let x = rect.left() + 32.0;
     ui.painter().text(pos2(x, rect.top() + 13.0), Align2::LEFT_CENTER, title, FontId::proportional(16.0), t.header_primary);
     if let Some(g) = desc_galley {
-        ui.painter().galley(pos2(x, rect.top() + 26.0), g, t.text_muted);
+        ui.painter().galley(pos2(x, rect.top() + 26.0), g, t.header_secondary);
     }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, resp.enabled(), selected, title));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
@@ -510,6 +519,33 @@ pub(super) fn related(ui: &mut Ui, t: &Theme, icon_name: &str, title: &str, desc
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
+/// How far short of the bar's ends a slider's grabber stops (Discord's
+/// --custom-track-inset).
+pub(super) const SLIDER_INSET: f32 = 5.0;
+
+/// The space over a slider with marks, for the marks' labels.
+const MARKS_ABOVE: f32 = 32.0;
+
+/// Discord's slider: a 4 px bar filled in blurple up to a white 16 px
+/// grabber at `x`. `track`: where the grabber's middle can go.
+pub(super) fn slider_bar(ui: &Ui, t: &Theme, track: Rect, x: f32) {
+    let p = ui.painter();
+    let bar = Rect::from_center_size(track.center(), vec2(track.width() + 2.0 * SLIDER_INSET, 4.0));
+    // (--slider-track-background has --spine-default's value in every theme.)
+    p.rect_filled(bar, 2.0, t.chat.spine);
+    p.rect_filled(bar.with_max_x(x), 2.0, t.accent);
+    let grabber = Rect::from_center_size(pos2(x, track.center().y), vec2(16.0, 16.0));
+    // (--shadow-low.)
+    p.add(egui::epaint::Shadow { offset: vec2(0.0, 1.0), blur: 4.0, spread: 0.0, color: Color32::from_black_alpha(36) }.as_shape(grabber, 8.0));
+    p.circle(grabber.center(), 7.5, Color32::WHITE, Stroke::new(1.0_f32, t.toast.border));
+}
+
+/// A slider's mark: a 24 px dash through the bar at `at`, its label above.
+fn slider_mark(ui: &Ui, t: &Theme, at: egui::Pos2, label: &str, current: bool) {
+    ui.painter().rect_filled(Rect::from_center_size(at, vec2(2.0, 24.0)), 1.0, overlay(0.24));
+    ui.painter().text(at - vec2(0.0, 28.0), Align2::CENTER_CENTER, label, crate::style::medium(12.0), if current { t.text_normal } else { t.header_secondary });
+}
+
 /// Discord's slider with marks. Returns the mark picked, when it changed.
 fn marks_slider(ui: &mut Ui, t: &Theme, title: &str, desc: &str, marks: &[&str], at: usize) -> Option<usize> {
     let (title, desc) = (crate::i18n::tr(title), crate::i18n::tr(desc));
@@ -518,9 +554,9 @@ fn marks_slider(ui: &mut Ui, t: &Theme, title: &str, desc: &str, marks: &[&str],
     if !desc.is_empty() {
         ui.add(egui::Label::new(RichText::new(desc).size(14.0).color(t.text_muted)).wrap());
     }
-    ui.add_space(22.0);
+    ui.add_space(MARKS_ABOVE);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click_and_drag());
-    let track = Rect::from_min_max(pos2(rect.left() + 8.0, rect.center().y - 4.0), pos2(rect.right() - 8.0, rect.center().y + 4.0));
+    let track = rect.shrink2(vec2(SLIDER_INSET, 0.0));
     let n = marks.len().max(2) - 1;
     let mut picked = None;
     if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
@@ -530,15 +566,11 @@ fn marks_slider(ui: &mut Ui, t: &Theme, title: &str, desc: &str, marks: &[&str],
         }
     }
     let at = picked.unwrap_or(at);
-    ui.painter().rect_filled(track, 4.0, overlay(0.24));
     for (i, m) in marks.iter().enumerate() {
         let x = track.left() + track.width() * i as f32 / n as f32;
-        ui.painter().vline(x, (track.top() - 6.0)..=(track.top() - 2.0), Stroke::new(1.0_f32, overlay(0.4)));
-        ui.painter().text(pos2(x, track.top() - 16.0), Align2::CENTER_CENTER, crate::i18n::tr(m), FontId::proportional(11.0), if i == at { t.header_primary } else { t.text_muted });
+        slider_mark(ui, t, pos2(x, track.center().y), crate::i18n::tr(m), i == at);
     }
-    let x = track.left() + track.width() * at as f32 / n as f32;
-    ui.painter().rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), 4.0, t.accent);
-    ui.painter().rect_filled(Rect::from_center_size(pos2(x, rect.center().y), vec2(10.0, 24.0)), 3.0, Color32::WHITE);
+    slider_bar(ui, t, track, track.left() + track.width() * at as f32 / n as f32);
     if resp.hovered() || resp.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -551,9 +583,9 @@ fn marks_slider(ui: &mut Ui, t: &Theme, title: &str, desc: &str, marks: &[&str],
 fn users_slider(ui: &mut Ui, t: &Theme, at: u32) -> Option<u32> {
     const MAX: u32 = 25;
     ui.label(RichText::new(crate::i18n::tr("Max Users Displayed")).font(crate::style::medium(16.0)).color(t.header_primary));
-    ui.add_space(22.0);
+    ui.add_space(MARKS_ABOVE);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click_and_drag());
-    let track = Rect::from_min_max(pos2(rect.left() + 8.0, rect.center().y - 4.0), pos2(rect.right() - 8.0, rect.center().y + 4.0));
+    let track = rect.shrink2(vec2(SLIDER_INSET, 0.0));
     let x_of = |n: u32| track.left() + track.width() * n as f32 / MAX as f32;
     let picked = resp
         .interact_pointer_pos()
@@ -561,16 +593,12 @@ fn users_slider(ui: &mut Ui, t: &Theme, at: u32) -> Option<u32> {
         .map(|p| (((p.x - track.left()) / track.width()).clamp(0.0, 1.0) * MAX as f32).round() as u32)
         .filter(|n| *n != at);
     let at = picked.unwrap_or(at).min(MAX);
-    ui.painter().rect_filled(track, 4.0, overlay(0.24));
     for n in (0..=MAX).step_by(5) {
         let label = if n == 0 { crate::i18n::tr("Off").to_string() } else { n.to_string() };
-        ui.painter().vline(x_of(n), (track.top() - 6.0)..=(track.top() - 2.0), Stroke::new(1.0_f32, overlay(0.4)));
-        ui.painter().text(pos2(x_of(n), track.top() - 16.0), Align2::CENTER_CENTER, label, FontId::proportional(11.0), if n == at { t.header_primary } else { t.text_muted });
+        slider_mark(ui, t, pos2(x_of(n), track.center().y), &label, n == at);
     }
     let x = x_of(at);
-    ui.painter().rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), 4.0, t.accent);
-    let knob = Rect::from_center_size(pos2(x, rect.center().y), vec2(10.0, 24.0));
-    ui.painter().rect_filled(knob, 3.0, Color32::WHITE);
+    slider_bar(ui, t, track, x);
     if at % 5 != 0 {
         ui.painter().text(pos2(x, rect.bottom() + 8.0), Align2::CENTER_CENTER, at.to_string(), FontId::proportional(11.0), t.header_primary);
     }
@@ -1053,7 +1081,7 @@ impl RustCord {
         // or leaves a category first.)
         let mut close = !dialog && !popup && !(plugins && self.plugin_search.takes_escape(ctx)) && crate::keybinds::recording(ctx).is_none() && ctx.input(|i| i.key_pressed(Key::Escape));
         // Dimmed app behind.
-        crate::style::backdrop(ctx, "settings_bg", Order::Foreground, 170);
+        crate::style::backdrop(ctx, "settings_bg", Order::Foreground, crate::style::scrim(ctx));
         // Discord: the window sits 40 px inside the app's, 1220 px wide at most
         // (in a narrow app it takes all of it, as Discord's does).
         let inset = if screen.width() < 900.0 { 0.0 } else { 40.0 };
@@ -1116,14 +1144,16 @@ impl RustCord {
 
             // Search: narrows the sidebar to the pages and sections that match.
             let search_rect = Rect::from_min_size(pos2(side.left() + 17.0, card.bottom() + 8.0), vec2(sw - 34.0, 40.0));
-            ui.painter().rect_filled(search_rect, 8.0, Color32::from_black_alpha(31));
-            ui.painter().rect_stroke(search_rect, 8.0, Stroke::new(1.0_f32, overlay(0.2)));
+            let search_edit = egui::Id::new("settings_search_edit");
+            // (--input-border-active and -default, the same as a toast's --border-normal.)
+            let edge = if ui.memory(|m| m.has_focus(search_edit)) { t.accent } else { t.toast.border };
+            ui.painter().rect(search_rect, 8.0, t.controls.field, Stroke::new(1.0_f32, edge));
             ui.painter().text(pos2(search_rect.left() + 18.0, search_rect.center().y), Align2::CENTER_CENTER, icon::SEARCH, icon_font(15.0), t.interactive_normal);
             let mut query: String = ui.data(|d| d.get_temp(search_id)).unwrap_or_default();
             let mut qui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(search_rect.left() + 34.0, search_rect.top()), search_rect.max - vec2(8.0, 0.0))).layout(Layout::left_to_right(Align::Center)));
             qui.add(
                 TextEdit::singleline(&mut query)
-                    .id(egui::Id::new("settings_search_edit"))
+                    .id(search_edit)
                     .frame(false)
                     .hint_text(RichText::new(crate::i18n::tr("Search")).color(t.text_muted))
                     .font(FontId::proportional(16.0))
@@ -1780,7 +1810,7 @@ impl RustCord {
             let field = |ui: &mut Ui, label: &str, text: &mut String, secret: bool| {
                 ui.label(RichText::new(crate::i18n::tr(label)).size(12.0).color(t.header_secondary));
                 ui.add_space(4.0);
-                Frame::none().fill(Color32::from_black_alpha(31)).stroke(Stroke::new(1.0_f32, overlay(0.2))).rounding(8.0).inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
+                Frame::none().fill(t.controls.field).stroke(Stroke::new(1.0_f32, t.toast.border)).rounding(8.0).inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
                     ui.add(TextEdit::singleline(text).password(secret).frame(false).desired_width(ui.available_width()));
                 });
                 ui.add_space(12.0);
@@ -2444,7 +2474,7 @@ impl RustCord {
                 let title = if plans.is_empty() { crate::i18n::tr("Subscription").to_string() } else { plans.join(" + ") };
                 let end = sub["current_period_end"].as_str().map(long_date).unwrap_or_default();
                 let (state, color) = match sub["status"].as_u64().unwrap_or(1) {
-                    1 => ("Active", Color32::from_rgb(0x23, 0xa5, 0x5a)),
+                    1 => ("Active", t.toast.positive),
                     2 => ("Payment overdue", t.danger),
                     3 => ("Cancelled", Color32::from_rgb(0xf0, 0xb2, 0x32)),
                     4 => ("Ended", t.text_muted),
@@ -2487,7 +2517,7 @@ impl RustCord {
         let code: String = text.trim().trim_end_matches('/').rsplit('/').next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect();
         let mut look_up = false;
         ui.horizontal(|ui| {
-            Frame::none().fill(Color32::from_black_alpha(31)).stroke(Stroke::new(1.0_f32, overlay(0.2))).rounding(8.0).inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
+            Frame::none().fill(t.controls.field).stroke(Stroke::new(1.0_f32, t.toast.border)).rounding(8.0).inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
                 let r = ui.add(TextEdit::singleline(&mut text).frame(false).hint_text("WUMP-USWU-MPUS-WUMP").desired_width(ui.available_width() - 130.0));
                 look_up |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             });
@@ -2504,7 +2534,7 @@ impl RustCord {
         }
         match self.api_results.get("us:gift-redeem") {
             Some(Ok(_)) => {
-                ui.label(RichText::new(crate::i18n::tr("Redeemed! It's on your account now.")).font(crate::style::medium(15.0)).color(Color32::from_rgb(0x23, 0xa5, 0x5a)));
+                ui.label(RichText::new(crate::i18n::tr("Redeemed! It's on your account now.")).font(crate::style::medium(15.0)).color(t.toast.positive));
             }
             Some(Err(e)) => {
                 ui.label(RichText::new(crate::i18n::trf("Couldn't redeem that code: {e}", &[("e", &e)])).color(t.danger));
@@ -3876,7 +3906,7 @@ impl RustCord {
                     ui.label(RichText::new(theme.name()).font(bold_font(16.0)).color(t.header_primary));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let mut want = on;
-                        if toggle_switch(ui, &mut want, t).changed() {
+                        if self::switch(ui, t, &mut want).changed() {
                             switch = Some(want.then(|| path.to_string()));
                         }
                     });
@@ -4187,6 +4217,7 @@ impl RustCord {
             Toggle::Deafen => "Toggle Deafen",
             Toggle::ScreenShare => "Toggle Screen Share",
             Toggle::StreamerMode => "Toggle Streamer Mode",
+            Toggle::StreamAudio => "Share Stream Audio",
         };
         let mut set: Option<Option<(u32, u32)>> = None;
         ui.horizontal(|ui| {
@@ -4230,7 +4261,7 @@ impl RustCord {
         match which {
             Toggle::ScreenShare => note(ui, t, "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Registered Games → Detect Running Games)."),
             Toggle::StreamerMode => note(ui, t, "Toggle to enable/disable Streamer Mode."),
-            Toggle::Mute | Toggle::Deafen => {}
+            Toggle::Mute | Toggle::Deafen | Toggle::StreamAudio => {}
         }
         if recording {
             note(ui, t, "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.");
@@ -4817,7 +4848,7 @@ pub(super) fn volume_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, w
 
 pub(super) fn level_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, width: f32, label: impl Fn(f32) -> String) -> egui::Response {
     let (rect, mut resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click_and_drag());
-    let track = Rect::from_min_max(pos2(rect.left() + 5.0, rect.center().y - 4.0), pos2(rect.right() - 5.0, rect.center().y + 4.0));
+    let track = rect.shrink2(vec2(SLIDER_INSET, 0.0));
     if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
         let mut v = ((p.x - track.left()) / track.width()).clamp(0.0, 1.0) * max;
         if (v - 100.0).abs() < max * 0.025 {
@@ -4831,18 +4862,13 @@ pub(super) fn level_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, wi
     }
     let frac = (*value / max).clamp(0.0, 1.0);
     let x = track.left() + frac * track.width();
-    let p = ui.painter();
-    p.rect_filled(track, 4.0, overlay(0.24));
-    p.rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), 4.0, t.accent);
-    let knob = Rect::from_center_size(pos2(x, rect.center().y), vec2(10.0, 24.0));
-    p.rect_filled(knob.translate(vec2(0.0, 1.0)), 3.0, Color32::from_black_alpha(60));
-    p.rect_filled(knob, 3.0, Color32::WHITE);
+    slider_bar(ui, t, track, x);
     if resp.hovered() || resp.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if resp.dragged() {
         let text = label(*value);
-        let g = p.layout_no_wrap(text, FontId::proportional(12.0), Color32::WHITE);
+        let g = ui.painter().layout_no_wrap(text, FontId::proportional(12.0), Color32::WHITE);
         let bubble = Rect::from_center_size(pos2(x, rect.top() - 14.0), g.size() + vec2(12.0, 6.0));
         let layer = ui.ctx().layer_painter(egui::LayerId::new(Order::Tooltip, egui::Id::new("voice_volume_bubble")));
         layer.rect_filled(bubble, 4.0, Color32::from_rgb(0x11, 0x12, 0x14));

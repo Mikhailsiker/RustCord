@@ -133,7 +133,7 @@ impl Look {
             Look::Critical => (CRITICAL[state], white_edge(), Color32::WHITE),
             Look::CriticalSecondary => (grey, c.border, c.critical_text),
             Look::Positive => (POSITIVE[state], white_edge(), Color32::WHITE),
-            Look::OverlayPrimary => (OVERLAY_PRIMARY[state], rgba(151, 151, 159, 31), Color32::BLACK),
+            Look::OverlayPrimary => (OVERLAY_PRIMARY[state], if t.light { white_edge() } else { t.border_subtle }, Color32::BLACK),
         }
     }
 }

@@ -24,17 +24,19 @@ static PTT_MODE: Mutex<()> = Mutex::new(());
 static WATCHER: OnceLock<Option<std::thread::Thread>> = OnceLock::new();
 
 /// Custom Keybinds' toggles (Discord's TOGGLE_MUTE, TOGGLE_DEAFEN,
-/// TOGGLE_GO_LIVE_STREAMING and TOGGLE_STREAMER_MODE).
+/// TOGGLE_GO_LIVE_STREAMING and TOGGLE_STREAMER_MODE), and RustCord's own for
+/// your stream's sound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Toggle {
     Mute,
     Deafen,
     ScreenShare,
     StreamerMode,
+    StreamAudio,
 }
 
 impl Toggle {
-    pub const ALL: [Toggle; 4] = [Toggle::Mute, Toggle::Deafen, Toggle::ScreenShare, Toggle::StreamerMode];
+    pub const ALL: [Toggle; 5] = [Toggle::Mute, Toggle::Deafen, Toggle::ScreenShare, Toggle::StreamerMode, Toggle::StreamAudio];
 
     fn index(self) -> usize {
         self as usize
@@ -47,7 +49,7 @@ impl Toggle {
 
 /// The toggle keybinds, in [`Toggle::ALL`]'s order: the virtual key with the
 /// modifier bits (`overlay::MOD_*`) shifted above it; 0 = not set.
-static TOGGLE_KEYS: [AtomicU32; 4] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+static TOGGLE_KEYS: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
 /// The game overlay's lock shortcut, packed like the toggles; set only while
 /// the overlay is over a game (`overlay/win.rs`).
 static OVERLAY_LOCK_KEY: AtomicU32 = AtomicU32::new(0);
@@ -117,7 +119,7 @@ fn push_edge(on: bool) {
 /// order, as (virtual key, `overlay::MOD_*` modifier bits); `None` for one
 /// not set. Cheap when nothing changed (it's called with every settings change).
 #[cfg(windows)]
-pub fn set_toggle_keys(keys: [Option<(u32, u32)>; 4]) {
+pub fn set_toggle_keys(keys: [Option<(u32, u32)>; 5]) {
     let mut changed = false;
     for (slot, combo) in TOGGLE_KEYS.iter().zip(keys) {
         changed |= slot.swap(pack(combo), Ordering::AcqRel) != pack(combo);
@@ -128,7 +130,7 @@ pub fn set_toggle_keys(keys: [Option<(u32, u32)>; 4]) {
 }
 
 #[cfg(not(windows))]
-pub fn set_toggle_keys(_: [Option<(u32, u32)>; 4]) {}
+pub fn set_toggle_keys(_: [Option<(u32, u32)>; 5]) {}
 
 /// The game overlay's Toggle Overlay Lock, as (virtual key, `overlay::MOD_*`
 /// bits), while the overlay is over a game; `None` stops watching it. A
@@ -151,13 +153,13 @@ fn pack(combo: Option<(u32, u32)>) -> u32 {
 
 /// The shortcuts watched, as (hit bit, (key, modifiers)) while set: the
 /// toggle keybinds in [`Toggle::ALL`]'s order, then the overlay's lock.
-fn watched_keys() -> [(u8, Option<(u32, u32)>); 5] {
+fn watched_keys() -> [(u8, Option<(u32, u32)>); 6] {
     let unpack = |slot: &AtomicU32| {
         let v = slot.load(Ordering::Acquire);
         (v != 0).then_some((v & 0xffff, v >> 16))
     };
-    let [mute, deafen, share, streamer] = Toggle::ALL.map(|which| (which.bit(), unpack(&TOGGLE_KEYS[which.index()])));
-    [mute, deafen, share, streamer, (OVERLAY_LOCK, unpack(&OVERLAY_LOCK_KEY))]
+    let [mute, deafen, share, streamer, sound] = Toggle::ALL.map(|which| (which.bit(), unpack(&TOGGLE_KEYS[which.index()])));
+    [mute, deafen, share, streamer, sound, (OVERLAY_LOCK, unpack(&OVERLAY_LOCK_KEY))]
 }
 
 /// The modifiers held right now, as `overlay::MOD_*` bits (Alt, Ctrl, Shift).
@@ -369,7 +371,7 @@ struct Held {
     alone: u8,
     /// ...and, by watched shortcut, the other keys that were down already
     /// (keys held in a game, such as W, don't count as pressed with it).
-    before: [[u64; 4]; 5],
+    before: [[u64; 4]; 6],
 }
 
 /// Whether `vk` is the Push-to-Talk key right now.
@@ -485,7 +487,7 @@ fn watch() {
     // The shortcuts' keys between looks, and the shortcuts they were looked
     // at with.
     let mut held = Held::default();
-    let mut seen = [None; 5];
+    let mut seen = [None; 6];
     loop {
         let ptt = PTT_KEY.load(Ordering::Acquire);
         let keys = watched_keys();

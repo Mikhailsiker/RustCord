@@ -116,7 +116,7 @@ pub(super) fn dialog(ui: &Ui, t: &Theme, heading: &str, confirm: &str, kind: Btn
     let mut out = None;
     egui::Area::new(egui::Id::new("ss_page_dialog_dim")).order(Order::Tooltip).fixed_pos(screen.min).show(&ctx, |ui| {
         let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-        ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(170));
+        ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(crate::style::scrim(ui.ctx())));
         if resp.clicked() {
             out = Some(false);
         }

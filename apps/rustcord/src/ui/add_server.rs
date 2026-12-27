@@ -240,8 +240,10 @@ fn required_label(ui: &Ui, t: &Theme, at: Pos2, label: &str) {
 /// whether Enter was pressed in it.
 #[allow(clippy::too_many_arguments)]
 fn input(ui: &mut Ui, r: Rect, id: &str, text: &mut String, hint: &str, max: usize, grab: bool, t: &Theme) -> bool {
-    ui.painter().rect(r, 8.0, Color32::from_black_alpha(31), Stroke::new(1.0_f32, mod_subtle(0.24)));
     let id = egui::Id::new(("add_server_input", id));
+    // (--input-border-active and -default, the same as a toast's --border-normal.)
+    let edge = if ui.memory(|m| m.has_focus(id)) { t.accent } else { t.toast.border };
+    ui.painter().rect(r, 8.0, t.controls.field, Stroke::new(1.0_f32, edge));
     let edit = TextEdit::singleline(text)
         .id(id)
         .frame(false)
@@ -383,7 +385,7 @@ impl RustCord {
         let t = self.theme.clone();
         let screen = ctx.screen_rect();
         // The dimmed app behind it; a click there closes the dialog.
-        crate::style::backdrop(ctx, "add_server_dim", Order::Foreground, 170);
+        crate::style::backdrop(ctx, "add_server_dim", Order::Foreground, crate::style::scrim(ctx));
         let h = st.height(screen.height());
         let modal = Rect::from_center_size(screen.center(), vec2(W, h));
         let mut act = None;

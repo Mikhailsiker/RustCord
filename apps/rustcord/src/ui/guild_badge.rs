@@ -1,8 +1,9 @@
 //! The badge before a server's name in the channel list's header (and on
 //! Discover's cards): Discord's "flower star" with an icon, picked and drawn
 //! the way Discord web does it (its `GuildBadge` and the header's boost gem,
-//! read 2026-12-11). The shapes are Discord's own SVG paths, rasterised once
-//! per size and kept as a texture.
+//! read 2026-12-11). Server cards (an invite's, the server profile's) have the
+//! same badge after the name (web module 877126, read 2026-12-27). The shapes
+//! are Discord's own SVG paths, rasterised once per size and kept as a texture.
 
 use crate::style::{bold_font, Theme};
 use discord::model::Guild;
@@ -52,7 +53,11 @@ pub struct Traits {
 
 impl Traits {
     pub fn of(g: &Guild) -> Self {
-        let has = |f: &str| g.features.as_ref().is_some_and(|fs| fs.iter().any(|x| x == f));
+        Self::from_parts(g.features.as_deref().unwrap_or_default(), g.premium_subscription_count.unwrap_or(0), g.premium_tier.unwrap_or(0))
+    }
+
+    fn from_parts(features: &[String], boosts: u32, tier: u8) -> Self {
+        let has = |f: &str| features.iter().any(|x| x == f);
         let visibility = if has("COMMUNITY") && has("DISCOVERABLE") {
             Visibility::Public
         } else if has("MEMBER_VERIFICATION_MANUAL_APPROVAL") && has("MEMBER_VERIFICATION_GATE_ENABLED") {
@@ -60,7 +65,6 @@ impl Traits {
         } else {
             Visibility::InviteOnly
         };
-        let (boosts, tier) = (g.premium_subscription_count.unwrap_or(0), g.premium_tier.unwrap_or(0));
         Self { verified: has("VERIFIED"), partnered: has("PARTNERED"), community: has("COMMUNITY"), visibility, premium: boosts > 0 || tier > 0, boosts, tier }
     }
 
@@ -75,6 +79,38 @@ impl Traits {
             _ if self.premium => GuildBadge::Boosted { tier: self.tier.min(3) },
             _ => return None,
         })
+    }
+
+    /// A server's traits and badge, when it has one.
+    pub fn with_badge(g: &Guild) -> Option<(Self, GuildBadge)> {
+        let traits = Self::of(g);
+        traits.badge().map(|badge| (traits, badge))
+    }
+
+    /// The badge from what a card (an invite's, a server profile's) says of a
+    /// server you may not be in. Boosts pick a Community server's star and the
+    /// level a gem's shape: left out, there is no badge rather than a wrong one.
+    pub fn from_card(features: &[String], boosts: Option<u32>, tier: Option<u8>) -> Option<(Self, GuildBadge)> {
+        let traits = Self::from_parts(features, boosts.unwrap_or(0), tier.unwrap_or(0));
+        let badge = traits.badge()?;
+        let known = match badge {
+            GuildBadge::Community { .. } => boosts.is_some() || tier.is_some_and(|tier| tier > 0),
+            GuildBadge::Boosted { .. } => tier.is_some(),
+            _ => true,
+        };
+        known.then_some((traits, badge))
+    }
+}
+
+/// The badge an emoji's or a sticker's popout shows before its server's name,
+/// and its tooltip: Discord's older badge (web module 714991), which knows
+/// only verified and partnered servers.
+pub fn official(has: impl Fn(&str) -> bool) -> Option<(GuildBadge, &'static str)> {
+    match (has("VERIFIED"), has("PARTNERED")) {
+        (true, true) => Some((GuildBadge::VerifiedPartnered, "Verified & Partnered")),
+        (true, false) => Some((GuildBadge::Verified, "Verified")),
+        (false, true) => Some((GuildBadge::Partnered, "Discord Partner")),
+        (false, false) => None,
     }
 }
 
@@ -217,11 +253,41 @@ fn paint_svg(p: &Painter, key: &str, rect: Rect, svg: impl FnOnce() -> String) {
 /// Paint `badge` centred on `c`, SIZE points across, as `t` shows it
 /// (`banner`: over the server's banner).
 pub fn paint(p: &Painter, t: &Theme, c: Pos2, badge: GuildBadge, banner: bool) {
+    paint_sized(p, t, c, badge, banner, SIZE);
+}
+
+/// [`paint`], `size` points across.
+fn paint_sized(p: &Painter, t: &Theme, c: Pos2, badge: GuildBadge, banner: bool, size: f32) {
     let muted = t.text_muted;
     let look = Look { badge, light: t.light, muted: [muted.r(), muted.g(), muted.b()], banner: banner && matches!(badge, GuildBadge::Boosted { .. }) };
     // (On whole pixels, so its edges stay as sharp as they were drawn.)
-    let rect = p.round_rect_to_pixels(Rect::from_center_size(c, egui::vec2(SIZE, SIZE)));
+    let rect = p.round_rect_to_pixels(Rect::from_center_size(c, egui::vec2(size, size)));
     paint_svg(p, &format!("{look:?}"), rect, || look.svg());
+}
+
+/// The room a badge takes after a server's name on a card: Discord's 4 px
+/// gap, then a box 20 px wide.
+pub const AFTER_NAME: f32 = 4.0 + BOX;
+/// The box the badge is centred in there.
+const BOX: f32 = 20.0;
+
+/// Paint a server's badge after its name on a card, the name ending at
+/// `name_end` (its right edge, its centre line), with its tooltip while the
+/// pointer is on it.
+pub fn paint_after_name(ui: &Ui, t: &Theme, name_end: Pos2, (traits, badge): (Traits, GuildBadge)) {
+    let c = egui::pos2(name_end.x + AFTER_NAME - BOX / 2.0, name_end.y);
+    paint(ui.painter(), t, c, badge, false);
+    let spot = Rect::from_center_size(c, egui::vec2(SIZE, SIZE));
+    if eframe::pointer_over(ui, spot) {
+        tooltip_below(ui, spot, t, &traits, badge);
+    }
+}
+
+/// The [`official`] badge as a widget, 16 px as Discord's popouts have it.
+pub fn official_ui(ui: &mut Ui, t: &Theme, (badge, tip): (GuildBadge, &'static str)) {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+    paint_sized(ui.painter(), t, r.center(), badge, false, 16.0);
+    resp.on_hover_text(crate::i18n::tr(tip));
 }
 
 /// What the badge's tooltip says (Discord's `getTooltipContent`).
@@ -376,6 +442,40 @@ mod tests {
         let apply = traits(&["COMMUNITY", "MEMBER_VERIFICATION_MANUAL_APPROVAL", "MEMBER_VERIFICATION_GATE_ENABLED"], 0, 0);
         assert_eq!(apply.visibility, Visibility::ApplyToJoin);
         assert_eq!(tip(&apply, apply.badge().unwrap()).description, Some("People must submit an application to join."));
+    }
+
+    /// A server only its features are known of: no guessing whether a
+    /// Community server is boosted, and no badge where there are no traits.
+    #[test]
+    fn features_alone_never_guess_at_boosts() {
+        let badge = |features: &[&str]| Traits::from_card(&features.iter().map(|f| f.to_string()).collect::<Vec<_>>(), None, None).map(|(_, badge)| badge);
+        assert_eq!(badge(&["VERIFIED", "COMMUNITY"]), Some(GuildBadge::Verified));
+        assert_eq!(badge(&["PARTNERED", "COMMUNITY"]), Some(GuildBadge::Partnered));
+        assert_eq!(badge(&["COMMUNITY", "DISCOVERABLE"]), Some(GuildBadge::Discoverable));
+        assert_eq!(badge(&["COMMUNITY"]), None);
+        assert_eq!(badge(&[]), None);
+    }
+
+    /// The emoji and sticker popouts badge verified and partnered servers only.
+    #[test]
+    fn a_card_that_tells_the_boosts_gets_the_right_star() {
+        let community = ["COMMUNITY".to_string()];
+        let badge = |boosts| Traits::from_card(&community, boosts, None).map(|(_, badge)| badge);
+        assert_eq!(badge(None), None, "unknown boosts: no guess");
+        assert_eq!(badge(Some(0)), Some(GuildBadge::Community { boosted: false }));
+        assert_eq!(badge(Some(3)), Some(GuildBadge::Community { boosted: true }));
+        assert_eq!(Traits::from_card(&community, None, Some(0)), None, "no level, and boosts unknown");
+        assert_eq!(Traits::from_card(&[], Some(7), None), None, "a gem of unknown level");
+        assert_eq!(Traits::from_card(&[], Some(7), Some(2)).map(|(_, badge)| badge), Some(GuildBadge::Boosted { tier: 2 }));
+    }
+
+    #[test]
+    fn popouts_badge_official_servers_only() {
+        let badge = |features: &[&str]| official(|f| features.contains(&f)).map(|(badge, _)| badge);
+        assert_eq!(badge(&["VERIFIED", "PARTNERED"]), Some(GuildBadge::VerifiedPartnered));
+        assert_eq!(badge(&["VERIFIED"]), Some(GuildBadge::Verified));
+        assert_eq!(badge(&["PARTNERED", "COMMUNITY"]), Some(GuildBadge::Partnered));
+        assert_eq!(badge(&["COMMUNITY", "DISCOVERABLE"]), None);
     }
 
     /// Every badge is an SVG resvg draws, in both themes, with something

@@ -266,7 +266,7 @@ impl RustCord {
         let screen = ctx.screen_rect();
         let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
         // Dim the app; a click outside closes.
-        close |= crate::style::backdrop(ctx, "reactions_dim", Order::Foreground, 178).clicked();
+        close |= crate::style::backdrop(ctx, "reactions_dim", Order::Foreground, crate::style::scrim(ctx)).clicked();
         let mut open_profile: Option<(User, egui::Pos2)> = None;
         let width = if votes { 640.0_f32 } else if manage { 520.0 } else { 480.0 };
         let size = vec2(width.min(screen.width() - 32.0), 440.0_f32.min(screen.height() - 32.0));

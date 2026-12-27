@@ -409,7 +409,7 @@ impl RustCord {
         let mut close = false;
         egui::Area::new(egui::Id::new("ss_modal_dim")).order(Order::Tooltip).fixed_pos(screen.min).show(ctx, |ui| {
             let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(170));
+            ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(crate::style::scrim(ui.ctx())));
             // A click that only closed the emoji picker leaves the dialog open.
             let picker_shut = ctx.data(|d| d.get_temp::<u64>(super::super::popups::dismissed_id())) == Some(ctx.cumulative_pass_nr());
             close |= resp.clicked() && !picker_shut;

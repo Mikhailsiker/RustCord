@@ -29,6 +29,10 @@ const CHAT_MIN_W: f32 = 300.0;
 /// The control bar's button sections: opaque, with Discord's faint border.
 const SECTION_BG: Color32 = Color32::from_rgb(10, 10, 12);
 const SECTION_BORDER: Color32 = Color32::from_rgba_premultiplied(24, 24, 25, 41);
+/// Discord's red for hanging up and declining, and its hover
+/// (--control-critical-primary-background-*).
+const HANG_UP_RED: Color32 = super::button::CRITICAL[0];
+const HANG_UP_RED_HOVER: Color32 = super::button::CRITICAL[1];
 /// The name tag's and a tile button's backing (black at 56 %).
 const TAG_BG: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 143);
 /// Tile colours for people without a profile colour: deep, calm tones that
@@ -964,7 +968,7 @@ impl RustCord {
         let open = self.voice_menu_open(VoiceMenuKind::CallMic);
         let fill = |hovered: bool| match (muted, hovered) {
             (true, false) => rgba(210, 45, 57, 31),
-            (true, true) => rgba(210, 45, 57, 56),
+            (true, true) => rgba(210, 45, 57, 41),
             (false, true) => overlay(0.16),
             (false, false) => Color32::TRANSPARENT,
         };
@@ -1050,11 +1054,10 @@ impl RustCord {
         // Hang up: Disconnect, also while you watch a stream, as in Discord (Stop
         // Watching is in Share Your Screen's menu and in the stream's own).
         let end = Rect::from_min_size(pos2(x, cy - 25.0), vec2(hang_w, 50.0));
-        let red = Color32::from_rgb(210, 45, 57);
         // The focused stream gets the bar's volume and full screen.
         let limit = f32::from(voice::volume_limit()) / 100.0;
         let focused = self.focused_watch().map(|w| (w.streamer, w.volume.clamp(0.0, limit), w.fullscreen, w.muted));
-        if round_button(ui, end, egui::Id::new("call_hang_up"), red, red.lerp_to_gamma(Color32::BLACK, 0.15), HANG_UP, 24.0, Color32::WHITE, "Disconnect").clicked() && !self.stage_disconnect_prompt() {
+        if round_button(ui, end, egui::Id::new("call_hang_up"), HANG_UP_RED, HANG_UP_RED_HOVER, HANG_UP, 24.0, Color32::WHITE, "Disconnect").clicked() && !self.stage_disconnect_prompt() {
             self.leave_voice();
         }
         ui.painter().rect_stroke(end, 12.0, Stroke::new(1.0_f32, SECTION_BORDER));
@@ -1690,10 +1693,9 @@ impl RustCord {
                 self.accept_call(channel);
             }
             if rings_me {
-                let red = Color32::from_rgb(210, 45, 57);
                 let dec = Rect::from_min_size(pos2(join.right() + gap, join.top()), vec2(w, h));
                 let dr = ui.interact(dec, egui::Id::new("dm_call_decline"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-                ui.painter().rect_filled(dec, 8.0, if dr.hovered() { red.lerp_to_gamma(Color32::BLACK, 0.15) } else { red });
+                ui.painter().rect_filled(dec, 8.0, if dr.hovered() { HANG_UP_RED_HOVER } else { HANG_UP_RED });
                 ui.painter().text(dec.center(), Align2::CENTER_CENTER, crate::i18n::tr("Decline"), bold, Color32::WHITE);
                 if dr.clicked() {
                     self.decline_call(channel);
@@ -1736,12 +1738,11 @@ impl RustCord {
                     paint_text_emoji(ui, &clip, pos2(rect.center().x - w / 2.0, av.bottom() + 34.0), &name, bold_font(20.0), t.header_primary);
                     p.text(pos2(rect.center().x, av.bottom() + 60.0), Align2::CENTER_CENTER, crate::i18n::tr("Incoming Call…"), FontId::proportional(14.0), t.text_muted);
                     let y = rect.bottom() - 48.0;
-                    let red = Color32::from_rgb(210, 45, 57);
                     let no = Rect::from_center_size(pos2(rect.center().x - 40.0, y), vec2(56.0, 56.0));
                     let yes = Rect::from_center_size(pos2(rect.center().x + 40.0, y), vec2(56.0, 56.0));
                     let nr = ui.interact(no, egui::Id::new("incoming_call_decline"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                     let yr = ui.interact(yes, egui::Id::new("incoming_call_accept"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-                    p.circle_filled(no.center(), 28.0, if nr.hovered() { red.lerp_to_gamma(Color32::BLACK, 0.15) } else { red });
+                    p.circle_filled(no.center(), 28.0, if nr.hovered() { HANG_UP_RED_HOVER } else { HANG_UP_RED });
                     p.text(no.center(), Align2::CENTER_CENTER, crate::style::icon::CLOSE, icon_font(20.0), Color32::WHITE);
                     p.circle_filled(yes.center(), 28.0, if yr.hovered() { VOICE_GREEN.lerp_to_gamma(Color32::BLACK, 0.12) } else { VOICE_GREEN });
                     p.text(yes.center(), Align2::CENTER_CENTER, crate::style::icon::PHONE_CALL, icon_font(24.0), Color32::WHITE);

@@ -262,9 +262,9 @@ impl RustCord {
                     x -= w;
                     let b = ui.interact(r, egui::Id::new(("window_btn", cmd)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                     if b.hovered() {
-                        ui.painter().rect_filled(r, 0.0, if cmd == 0 { Color32::from_rgb(0xda, 0x37, 0x3c) } else { t.bg_hover });
+                        ui.painter().rect_filled(r, 0.0, if cmd == 0 { Color32::from_rgb(0xd2, 0x2d, 0x39) } else { t.bg_hover });
                     }
-                    let c = if b.hovered() && cmd == 0 { Color32::WHITE } else { t.interactive_normal };
+                    let c = if !b.hovered() { t.interactive_normal } else if cmd == 0 { Color32::WHITE } else { t.interactive_hover };
                     paint_caption_glyph(ui.painter(), ui.painter().round_pos_to_pixels(r.center()), cmd, maximized, c);
                     if b.on_hover_text(crate::i18n::tr(tip)).clicked() {
                         match cmd {
@@ -600,7 +600,7 @@ impl RustCord {
             SidePanel::right("search_panel")
                 .exact_width(420.0)
                 .resizable(false)
-                .frame(Frame::none().fill(t.bg_primary))
+                .frame(Frame::none().fill(t.bg_secondary_alt))
                 .show(ctx, |ui| self.search_panel(ui));
         } else if self.compose.new_thread.as_ref().is_some_and(|d| Some(d.channel) == self.current_channel) {
             // (Under a colour theme, its gradient: Discord's chat background.)
@@ -961,7 +961,7 @@ impl RustCord {
                 if !paint_theme_surface(ctx, ui.painter(), rect, round, surface::PANEL, &t) {
                     ui.painter().rect_filled(rect, round, t.bg_secondary_alt);
                 }
-                ui.painter().rect_stroke(rect, round, Stroke::new(1.0_f32, t.border_subtle));
+                ui.painter().rect_stroke(rect, round, Stroke::new(1.0_f32, t.controls.border));
                 let account = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 58.0), rect.max);
                 // Top down: the Spotify controller, the call, your account.
                 let spotify_h = self.spotify_panel_height();
@@ -2999,7 +2999,8 @@ pub fn paint_tag_chip(ui: &Ui, painter: &egui::Painter, left: f32, y: f32, tag: 
     if let Some(b) = badge {
         let r = Rect::from_center_size(pos2(left + 4.0 + 6.0, y), vec2(12.0, 12.0));
         if painter.clip_rect().contains_rect(r) {
-            egui::Image::new(b.to_string()).paint_at(ui, r);
+            // (One that doesn't load leaves its place empty, as on Discord.)
+            tag_adopt::paint_badge(ui, b, r, 1.0);
         }
     }
     painter.galley(pos2(left + 4.0 + badge_w, y - galley.size().y / 2.0), galley, t.header_primary);
@@ -3372,18 +3373,7 @@ pub fn pressed_outside(ctx: &egui::Context, rect: Rect) -> bool {
 
 /// An on/off switch. Returns a response that is `changed()` when toggled.
 pub fn toggle_switch(ui: &mut Ui, on: &mut bool, t: &Theme) -> Response {
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(40.0, 24.0), Sense::click());
-    if resp.clicked() {
-        *on = !*on;
-        resp.mark_changed();
-    }
-    let how_on = ui.ctx().animate_bool(resp.id, *on);
-    let bg = if *on { Color32::from_rgb(0x23, 0xa5, 0x5a) } else { t.interactive_muted };
-    ui.painter().rect_filled(rect, 12.0, bg);
-    let x = egui::lerp((rect.left() + 12.0)..=(rect.right() - 12.0), how_on);
-    ui.painter().circle_filled(pos2(x, rect.center().y), 9.0, Color32::WHITE);
-    switch_mark(ui, pos2(x, rect.center().y), *on, bg);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    settings::switch(ui, t, on)
 }
 
 /// Accessibility → "Show on/off indicators": a tick or a cross in a switch's knob.
@@ -3494,17 +3484,17 @@ pub fn ctx_menu_frame(t: &Theme) -> Frame {
         .inner_margin(Margin::same(8.0))
 }
 
-/// Discord's --border-strong (rgba(143,143,153,.44) over dark surfaces).
+/// A menu's edge: Discord's --border-subtle, and over a client theme its
+/// --border-strong (rgba(143,143,153,.44) on dark surfaces).
 pub fn ctx_menu_border(t: &Theme) -> Color32 {
-    if t.light {
+    if t.gradient.is_none() {
+        t.border_subtle
+    } else if t.light {
         crate::style::rgba(0, 0, 0, 40)
     } else {
         crate::style::rgba(143, 143, 153, 112)
     }
 }
-
-/// Discord's red menu label (Block, Leave, Delete…).
-pub const MENU_DANGER: Color32 = Color32::from_rgb(251, 155, 152);
 
 /// A [`ctx_row`] right slot left empty for a checkbox or radio the caller
 /// paints there (the row is then 36 px tall, like Discord's).
@@ -3535,12 +3525,12 @@ pub fn ctx_row(ui: &mut Ui, t: &Theme, left: Option<&str>, label: &str, right: O
     a11y(&resp, egui::WidgetType::Button, label);
     let hovered = enabled && resp.hovered();
     if hovered {
-        ui.painter().rect_filled(r, 4.0, if danger { t.danger } else { t.bg_hover });
+        ui.painter().rect_filled(r, 4.0, if danger { t.toast.critical_tint.gamma_multiply(0.08) } else { t.bg_hover });
     }
     let (fg, icon_c) = if !enabled {
         (t.text_muted.gamma_multiply(0.6), t.text_muted.gamma_multiply(0.6))
     } else if danger {
-        if hovered { (Color32::WHITE, Color32::WHITE) } else { (MENU_DANGER, MENU_DANGER) }
+        (t.controls.critical_text, t.controls.critical_text)
     } else if hovered {
         (t.header_primary, t.header_primary)
     } else {
@@ -3585,13 +3575,9 @@ pub fn ctx_separator(ui: &mut Ui, t: &Theme) {
     ui.add_space(9.0);
 }
 
-/// Discord's --border-normal around modals (rgba(143,143,152,.2)).
+/// Discord's --border-normal around modals.
 pub fn modal_border(t: &Theme) -> Color32 {
-    if t.light {
-        crate::style::rgba(0, 0, 0, 30)
-    } else {
-        crate::style::rgba(143, 143, 152, 51)
-    }
+    t.toast.border
 }
 
 /// Discord shows a DM's profile panel only while the window is at least

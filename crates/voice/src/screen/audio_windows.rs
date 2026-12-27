@@ -7,7 +7,9 @@
 //
 // RustCord changes: diagnostics removed; a failed capture ends only the shared audio, and
 // its cause goes to the log; a shared window brings its own application's sound only; one
-// application by name for the MicSoundboard plugin ([`OneApp`]).
+// application by name for the MicSoundboard plugin ([`OneApp`]); an application RustCord
+// started is heard, a slow start is waited for, an interrupted capture is made again and the
+// buffer size Windows makes up for a process loopback is ignored.
 use crate::screen::{AudioChunk, MAX_AUDIO_SAMPLES};
 use std::sync::{
     Arc,
@@ -62,9 +64,16 @@ impl Audio {
             thread: Some(thread),
             stop: own_stop,
         };
-        result
-            .recv_timeout(std::time::Duration::from_secs(4))
-            .map_err(|_| "System audio could not start")?;
+        match result.recv_timeout(std::time::Duration::from_secs(4)) {
+            Ok(()) => {}
+            // Windows can take longer than this: the sound joins the share once it is there.
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                log::info!("Go Live: system audio is slow to start, the picture goes ahead");
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("System audio could not start");
+            }
+        }
         Ok(audio)
     }
 }
@@ -150,8 +159,8 @@ impl Drop for OneApp {
 // * Windows build 20348+ (Windows 11, Server 2022) activates one process loopback that
 //   excludes RustCord's process tree.
 // * Older builds (Windows 10) cannot exclude a tree, so a supervisor lists the applications
-//   that currently own audio sessions, skips RustCord's tree and anything RustCord descends
-//   from, and runs one include-mode loopback per remaining application, activating them in
+//   that currently own audio sessions, skips RustCord, its helpers and anything RustCord
+//   descends from, and runs one include-mode loopback per remaining application, activating them in
 //   parallel and recycling a lane that goes quiet while its application plays. A mixer sums
 //   their lanes into the same 48 kHz stereo stream. The whole output is never captured.
 //
@@ -204,7 +213,7 @@ mod native {
     /// First Windows build whose process loopback can exclude a process tree.
     const EXCLUDE_MIN_BUILD: u32 = 20348;
     /// How long the one loopback that excludes RustCord may take to activate.
-    const EXCLUDE_ACTIVATION_TIMEOUT: Duration = Duration::from_secs(3);
+    const EXCLUDE_ACTIVATION_TIMEOUT: Duration = Duration::from_secs(10);
     /// The mixer emits 10 ms of 48 kHz stereo per tick, like a WASAPI shared-mode period.
     const MIX_TICK: Duration = Duration::from_millis(10);
     /// Interleaved stereo samples in one mixer tick.
@@ -500,27 +509,37 @@ mod native {
         chain
     }
 
+    /// Whether a program is part of RustCord when RustCord started it: RustCord itself, the
+    /// WebView2 its embedded pages and players run in, or the PowerShell that reads messages
+    /// aloud, which nobody watching should hear.
+    fn own_program(name: &str, ours: &str) -> bool {
+        [ours, "msedgewebview2.exe", "powershell.exe"].iter().any(|own| name.eq_ignore_ascii_case(own))
+    }
+
     /// Whether `pid` is `ancestor` or one of its descendants, by the snapshot's parent links.
     fn within_tree(pid: u32, ancestor: u32, parents: &HashMap<u32, u32>) -> bool {
         lineage(pid, parents).contains(&ancestor)
     }
 
     /// Picks the processes to capture. Include mode takes a process and all its children, so:
-    /// RustCord and its children are never captured; a process that RustCord descends from is
-    /// skipped because its tree would carry RustCord's playback; and a process inside another
-    /// selected tree is left to that tree's capture, which avoids mixing it twice.
+    /// RustCord and its `helpers` are never captured; a process that RustCord or a helper
+    /// descends from is skipped because its tree would carry RustCord's playback; and a process
+    /// inside another selected tree is left to that tree's capture, which avoids mixing it twice.
+    /// Any other application RustCord started, such as the browser a link opened, is heard.
     ///
     /// Stale parent links can form a loop. A loop above RustCord excludes all of its members,
     /// because none can be shown to be unrelated to RustCord. Anywhere else, two processes that
     /// each appear inside the other are a loop and not a nesting, so both stay captured instead
     /// of silently dropping each other.
-    fn select_roots(sessions: &[u32], ours: u32, parents: &HashMap<u32, u32>) -> Vec<u32> {
+    fn select_roots(sessions: &[u32], ours: u32, helpers: &HashSet<u32>, parents: &HashMap<u32, u32>) -> Vec<u32> {
         let ours_lineage = lineage(ours, parents);
         let mut roots: Vec<u32> = sessions
             .iter()
             .copied()
             .filter(|&pid| {
-                pid != 0 && !ours_lineage.contains(&pid) && !within_tree(pid, ours, parents)
+                pid != 0
+                    && !ours_lineage.contains(&pid)
+                    && !helpers.iter().any(|&helper| within_tree(helper, pid, parents))
             })
             .collect();
         roots.sort_unstable();
@@ -536,12 +555,12 @@ mod native {
         roots
     }
 
-    /// Records every process that descends from RustCord, directly or through one already
-    /// recorded. A recorded process stays excluded after its parent exits and Windows leaves its
-    /// parent link stale, which would otherwise make it look unrelated. Entries are dropped once
-    /// the process itself is gone, so a reused id is not excluded for long.
-    fn track_descendants(ours: u32, parents: &HashMap<u32, u32>, known: &mut HashSet<u32>) {
-        for &pid in parents.keys() {
+    /// Records RustCord's helpers: its `own` programs that descend from it, directly or through
+    /// one already recorded. A recorded process stays excluded after its parent exits and Windows
+    /// leaves its parent link stale, which would otherwise make it look unrelated. Entries are
+    /// dropped once the process itself is gone, so a reused id is not excluded for long.
+    fn track_helpers(ours: u32, own: &HashSet<u32>, parents: &HashMap<u32, u32>, known: &mut HashSet<u32>) {
+        for &pid in own {
             if pid != ours
                 && lineage(pid, parents)
                     .iter()
@@ -551,7 +570,7 @@ mod native {
                 known.insert(pid);
             }
         }
-        known.retain(|pid| parents.contains_key(pid));
+        known.retain(|pid| own.contains(pid));
     }
 
     /// One application's include-mode capture, drained by the mixer.
@@ -662,7 +681,12 @@ mod native {
         // (Without the process tree there is no telling whether the application's includes
         // RustCord, whose call must never be shared.)
         let app = app.filter(|&app| {
-            let apart = process_parents().is_ok_and(|parents| apart(app, std::process::id(), &parents));
+            let ours = std::process::id();
+            let apart = processes().is_ok_and(|processes| {
+                let mut helpers = HashSet::new();
+                track_helpers(ours, &processes.own, &processes.parents, &mut helpers);
+                apart(app, ours, &helpers, &processes.parents)
+            });
             if !apart {
                 log::info!("Go Live: RustCord belongs to the shared window's application, so everything else is heard");
             }
@@ -681,10 +705,10 @@ mod native {
         result
     }
 
-    /// Whether an application's process tree has nothing of RustCord's in it: neither started
-    /// the other (File Explorer usually started RustCord).
-    fn apart(app: u32, ours: u32, parents: &HashMap<u32, u32>) -> bool {
-        app != 0 && !within_tree(ours, app, parents) && !within_tree(app, ours, parents)
+    /// Whether an application's process tree has nothing of RustCord's in it: it neither started
+    /// RustCord (File Explorer usually did) or a helper, nor is one of them.
+    fn apart(app: u32, ours: u32, helpers: &HashSet<u32>, parents: &HashMap<u32, u32>) -> bool {
+        app != 0 && !within_tree(ours, app, parents) && !helpers.iter().any(|&helper| within_tree(helper, app, parents))
     }
 
     /// One loopback of the shared window's application and what it started (a browser plays
@@ -692,29 +716,41 @@ mod native {
     /// as administrator, is shared with everything else that plays instead of silently.
     fn include_tree(input: &Samples, started: SyncSender<()>, app: u32) -> Result<()> {
         let mut started = Some(started);
-        while !input.stopped() {
-            let result = capture(input, app, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, &mut started);
-            match result {
-                Ok(()) => {}
-                Err(error) if started.is_some() && !input.stopped() => {
-                    log::warn!("Go Live: the shared application's sound can't be captured alone ({error}), so every application is heard");
-                    return exclude_tree(input, started);
-                }
-                Err(error) => return Err(error),
+        match keep_capturing(input, app, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, &mut started) {
+            Err(error) if !input.stopped() => {
+                log::warn!("Go Live: the shared application's sound can't be captured alone ({error}), so every application is heard");
+                exclude_tree(input, started)
             }
+            result => result,
         }
-        Ok(())
     }
 
     /// One loopback of everything except RustCord's process tree (Windows build 20348+).
     fn exclude_tree(input: &Samples, mut started: Option<SyncSender<()>>) -> Result<()> {
+        keep_capturing(input, std::process::id(), PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE, &mut started)
+    }
+
+    /// Captures until the share stops. An error is one from before anything was captured; a
+    /// capture that worked and then failed (the output changed, or Windows' audio service
+    /// restarted) is made again for as long as the share lasts, instead of leaving it silent.
+    fn keep_capturing(input: &Samples, pid: u32, mode: PROCESS_LOOPBACK_MODE, started: &mut Option<SyncSender<()>>) -> Result<()> {
+        let mut wait = LANE_RETRY_MIN;
         while !input.stopped() {
-            capture(
-                input,
-                std::process::id(),
-                PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
-                &mut started,
-            )?;
+            let begun = Instant::now();
+            let Err(error) = capture(input, pid, mode, started) else { continue };
+            if started.is_some() || input.stopped() {
+                return Err(error);
+            }
+            // (One that lasted starts the waits afresh, and is worth a line in the log.)
+            if begun.elapsed() > LANE_RETRY_MAX * 2 {
+                wait = LANE_RETRY_MIN;
+                log::warn!("Go Live: system audio was interrupted ({error}), capturing it again");
+            }
+            let until = Instant::now() + wait;
+            while Instant::now() < until && !input.stopped() {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            wait = (wait * 2).min(LANE_RETRY_MAX);
         }
         Ok(())
     }
@@ -855,20 +891,22 @@ mod native {
         let mut delivered = false;
         // Since when no lane thread could be created.
         let mut unstartable: Option<Instant> = None;
-        // Processes that descend from RustCord, kept across polls so orphans stay excluded.
-        let mut descendants: HashSet<u32> = HashSet::new();
+        // RustCord's helpers, kept across polls so orphans stay excluded.
+        let mut helpers: HashSet<u32> = HashSet::new();
+        // Applications whose refusal is in the log already.
+        let mut refused: HashSet<u32> = HashSet::new();
         let result = (|| -> Result<()> {
             while !halt.load(Ordering::Acquire) && !input.stopped() {
-                let wanted = match applications(ours, &mut descendants, app) {
+                let wanted = match applications(ours, &mut helpers, app) {
                     Ok(wanted) => {
                         errors = 0;
                         wanted
                     }
                     Err(error) => {
                         errors += 1;
-                        // A failure before the first listing means audio cannot start at all. Later
-                        // ones may be momentary, so lanes that work keep running meanwhile.
-                        if ready.is_some() || errors >= 20 {
+                        // One may be momentary, also the first, so lanes that work keep running
+                        // meanwhile; five seconds of them in a row are not.
+                        if errors >= 20 {
                             return Err(error);
                         }
                         nap(halt);
@@ -900,7 +938,11 @@ mod native {
                         let _ = entry.thread.join();
                         let code = entry.lane.error.load(Ordering::Acquire);
                         // Elevated or protected processes refuse capture; that says nothing about support.
-                        if code != 0 && code != E_ACCESSDENIED.0 {
+                        if code == E_ACCESSDENIED.0 {
+                            if refused.insert(pid) {
+                                log::warn!("Go Live: Windows won't let RustCord hear '{}' (does it run as administrator?)", app_name(pid).unwrap_or_default());
+                            }
+                        } else if code != 0 {
                             blamed.entry(pid).or_insert(code);
                         }
                         let streak = if entry.lane.running.load(Ordering::Acquire) {
@@ -1093,21 +1135,19 @@ mod native {
         unsafe { CoUninitialize() };
     }
 
-    /// The applications to capture now, each with whether it is playing audio. RustCord, what
-    /// it started and what started it are left out, so its own playback is never captured. Not
+    /// The applications to capture now, each with whether it is playing audio. RustCord, its
+    /// helpers and what started it are left out, so its own playback is never captured. Not
     /// learning the sessions or the process tree is an error: capturing without the tree
     /// could pick up RustCord's own audio. With `app`, only those in its process tree.
-    fn applications(ours: u32, descendants: &mut HashSet<u32>, app: Option<u32>) -> Result<HashMap<u32, bool>> {
+    fn applications(ours: u32, helpers: &mut HashSet<u32>, app: Option<u32>) -> Result<HashMap<u32, bool>> {
         let mut sessions = render_sessions()?;
-        let parents = process_parents()?;
+        let Processes { parents, own } = processes()?;
         let mut engines: HashMap<u32, bool> = HashMap::new();
         sessions.retain(|&(pid, _)| !*engines.entry(pid).or_insert_with(|| is_audio_engine(pid)));
-        // What RustCord started stays excluded after its parent exits and orphans it.
-        track_descendants(ours, &parents, descendants);
-        sessions.retain(|&(pid, _)| !descendants.contains(&pid));
+        track_helpers(ours, &own, &parents, helpers);
         sessions.retain(|&(pid, _)| app.is_none_or(|app| within_tree(pid, app, &parents)));
         let pids: Vec<u32> = sessions.iter().map(|&(pid, _)| pid).collect();
-        Ok(select_roots(&pids, ours, &parents)
+        Ok(select_roots(&pids, ours, helpers, &parents)
             .into_iter()
             .map(|root| {
                 // A tree is playing when any session inside it is.
@@ -1173,10 +1213,20 @@ mod native {
         Ok(found)
     }
 
-    /// A snapshot of every process's parent id. A snapshot that cannot be taken or read in full
-    /// is an error, because a missing link could let RustCord's own audio through.
-    fn process_parents() -> Result<HashMap<u32, u32>> {
+    /// The processes running now.
+    struct Processes {
+        /// Every process's parent id.
+        parents: HashMap<u32, u32>,
+        /// Those that run one of RustCord's [own programs](own_program), whoever started them.
+        own: HashSet<u32>,
+    }
+
+    /// A snapshot of every process. One that cannot be taken or read in full is an error,
+    /// because a missing link could let RustCord's own audio through.
+    fn processes() -> Result<Processes> {
+        let ours = std::process::id();
         let mut parents = HashMap::new();
+        let mut programs = Vec::new();
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)? };
         // The owned handle closes the snapshot on every path.
         let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot.0) };
@@ -1187,6 +1237,8 @@ mod native {
         unsafe { Process32FirstW(handle, &mut entry)? };
         loop {
             parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+            let length = entry.szExeFile.iter().position(|&unit| unit == 0).unwrap_or(entry.szExeFile.len());
+            programs.push((entry.th32ProcessID, String::from_utf16_lossy(&entry.szExeFile[..length])));
             match unsafe { Process32NextW(handle, &mut entry) } {
                 Ok(()) => {}
                 // The list ends with ERROR_NO_MORE_FILES; any other error is a truncated snapshot.
@@ -1194,7 +1246,10 @@ mod native {
                 Err(error) => return Err(error),
             }
         }
-        Ok(parents)
+        // (RustCord's own name is in the list too: its file may have been renamed.)
+        let name = programs.iter().find(|(pid, _)| *pid == ours).map(|(_, name)| name.clone()).ok_or(E_FAIL)?;
+        let own = programs.into_iter().filter(|(_, program)| own_program(program, &name)).map(|(pid, _)| pid).collect();
+        Ok(Processes { parents, own })
     }
 
     /// Activates a process loopback audio client, waiting up to the sink's activation timeout
@@ -1293,9 +1348,9 @@ mod native {
                 None,
             )?;
         }
-        if unsafe { client.GetBufferSize()? } as usize > MAX_AUDIO_SAMPLES / 2 {
-            return Err(E_FAIL.into());
-        }
+        // (GetBufferSize isn't asked: for a process loopback Windows 10 answers with whatever was
+        // in memory, often a minute's worth. Refusing that left shares silent now and then.
+        // `packets` checks the size of every packet instead.)
         let capture: IAudioCaptureClient = unsafe { client.GetService()? };
         unsafe { client.SetEventHandle(HANDLE(event.as_raw_handle()))? };
         if sink.stopped() {
@@ -1408,11 +1463,12 @@ mod native {
             // 1 launcher -> 10 RustCord -> 11 helper; 2 browser -> 3 browser helper; 4 game.
             let tree = parents(&[(10, 1), (11, 10), (3, 2), (2, 0), (4, 0), (1, 0)]);
             // RustCord, its child, and the launcher RustCord descends from are all skipped.
-            assert_eq!(select_roots(&[10, 11, 1, 4, 0], 10, &tree), vec![4]);
+            let helpers = HashSet::from([11]);
+            assert_eq!(select_roots(&[10, 11, 1, 4, 0], 10, &helpers, &tree), vec![4]);
             // A helper inside an already selected browser tree is not captured twice.
-            assert_eq!(select_roots(&[3, 2, 4], 10, &tree), vec![2, 4]);
+            assert_eq!(select_roots(&[3, 2, 4], 10, &helpers, &tree), vec![2, 4]);
             // Without its parent selected, the helper is its own root.
-            assert_eq!(select_roots(&[3], 10, &tree), vec![3]);
+            assert_eq!(select_roots(&[3], 10, &helpers, &tree), vec![3]);
         }
 
         /// A shared window's application is captured alone only if RustCord isn't part of it.
@@ -1420,13 +1476,47 @@ mod native {
         fn a_shared_application_never_carries_rustcord() {
             // 1 File Explorer -> 10 RustCord -> 11 helper; 4 game -> 5 its helper.
             let tree = parents(&[(10, 1), (11, 10), (1, 0), (4, 1), (5, 4)]);
-            assert!(apart(4, 10, &tree) && apart(5, 10, &tree));
-            assert!(!apart(1, 10, &tree), "RustCord plays inside the tree Explorer started");
-            assert!(!apart(10, 10, &tree) && !apart(11, 10, &tree) && !apart(0, 10, &tree));
+            let apart = |app| apart(app, 10, &HashSet::from([11]), &tree);
+            assert!(apart(4) && apart(5));
+            assert!(!apart(1), "RustCord plays inside the tree Explorer started");
+            assert!(!apart(10) && !apart(11) && !apart(0));
         }
 
-        /// The loudest sample captured in about two seconds from one application alone.
-        fn loudest(app: u32) -> f32 {
+        /// A browser that a link in RustCord started is its child, and is heard all the same.
+        #[test]
+        fn an_application_rustcord_started_is_heard() {
+            // 1 File Explorer -> 10 RustCord -> 11 WebView2 -> 12 WebView2; 10 -> 20 browser -> 21.
+            let tree = parents(&[(1, 0), (10, 1), (11, 10), (12, 11), (20, 10), (21, 20)]);
+            let mut helpers = HashSet::new();
+            track_helpers(10, &HashSet::from([10, 11, 12]), &tree, &mut helpers);
+            assert_eq!(helpers, HashSet::from([11, 12]));
+            assert_eq!(select_roots(&[10, 12, 21], 10, &helpers, &tree), vec![21]);
+            assert!(apart(20, 10, &helpers, &tree), "its window can be shared with its sound");
+            // One that has a helper inside it would carry RustCord's sound.
+            let tree = parents(&[(10, 1), (20, 10), (11, 20)]);
+            assert!(select_roots(&[20], 10, &HashSet::from([11]), &tree).is_empty());
+            assert!(!apart(20, 10, &HashSet::from([11]), &tree));
+        }
+
+        #[test]
+        fn own_programs_are_rustcord_and_its_web_view() {
+            assert!(own_program("RustCord.exe", "rustcord.exe") && own_program("msedgewebview2.exe", "rustcord.exe"));
+            assert!(own_program("powershell.exe", "rustcord.exe"), "messages read aloud stay private");
+            assert!(!own_program("msedge.exe", "rustcord.exe") && !own_program("chrome.exe", "rustcord.exe"));
+        }
+
+        /// A program a test started, ended with the test however that goes.
+        struct Playing(std::process::Child);
+
+        impl Drop for Playing {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        /// The loudest sample `run` captures in about two seconds.
+        fn loudest(run: impl FnOnce(&Samples, SyncSender<()>) -> Result<()> + Send + 'static) -> f32 {
             let (send, mut heard) = tokio::sync::mpsc::channel(1024);
             let input = Samples {
                 send,
@@ -1440,12 +1530,14 @@ mod native {
                 let input = input.clone();
                 std::thread::spawn(move || {
                     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
-                    let result = include_tree(&input, started, app);
+                    let result = run(&input, started);
                     unsafe { CoUninitialize() };
                     result.map_err(|error| error.code())
                 })
             };
-            start.recv_timeout(Duration::from_secs(5)).unwrap();
+            if start.recv_timeout(Duration::from_secs(12)).is_err() {
+                panic!("nothing was captured: {:?}", worker.join());
+            }
             std::thread::sleep(Duration::from_secs(2));
             input.stop.store(true, Ordering::Release);
             worker.join().unwrap().unwrap();
@@ -1456,12 +1548,9 @@ mod native {
             loudest
         }
 
-        /// What one application plays never reaches the share of another.
-        #[test]
-        #[ignore = "plays a very quiet tone"]
-        fn a_shared_application_is_heard_alone() {
-            use std::os::windows::process::CommandExt;
-            let file = std::env::temp_dir().join("rustcord-quiet-tone.wav");
+        /// A second of a tone too quiet to notice, as a file in the temporary folder.
+        fn quiet_tone(name: &str) -> std::path::PathBuf {
+            let file = std::env::temp_dir().join(name);
             let samples: Vec<u8> = (0..48_000_i32)
                 .flat_map(|i| (((f64::from(i) * 440.0 * std::f64::consts::TAU / 48_000.0).sin() * 100.0).round() as i16).to_le_bytes())
                 .collect();
@@ -1474,25 +1563,54 @@ mod native {
             wav.extend((samples.len() as u32).to_le_bytes());
             wav.extend(samples);
             std::fs::write(&file, wav).unwrap();
+            file
+        }
+
+        /// What one application plays never reaches the share of another.
+        #[test]
+        #[ignore = "plays a very quiet tone"]
+        fn a_shared_application_is_heard_alone() {
+            use std::os::windows::process::CommandExt;
+            let file = quiet_tone("rustcord-quiet-tone.wav");
             let powershell = |script: String| {
-                std::process::Command::new("powershell")
-                    .args(["-NoProfile", "-Command", &script])
-                    .creation_flags(0x0800_0000)
-                    .spawn()
-                    .unwrap()
+                Playing(std::process::Command::new("powershell").args(["-NoProfile", "-Command", &script]).creation_flags(0x0800_0000).spawn().unwrap())
             };
-            let mut playing = powershell(format!("(New-Object Media.SoundPlayer '{}').PlayLooping(); Start-Sleep 60", file.display()));
-            let mut quiet = powershell("Start-Sleep 60".into());
+            let playing = powershell(format!("(New-Object Media.SoundPlayer '{}').PlayLooping(); Start-Sleep 60", file.display()));
+            let quiet = powershell("Start-Sleep 60".into());
             std::thread::sleep(Duration::from_secs(3));
-            let (alone, other) = (loudest(playing.id()), loudest(quiet.id()));
-            for child in [&mut playing, &mut quiet] {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+            let alone_in = |app| loudest(move |input, started| include_tree(input, started, app));
+            let (alone, other) = (alone_in(playing.0.id()), alone_in(quiet.0.id()));
+            drop((playing, quiet));
             let _ = std::fs::remove_file(&file);
             println!("the application itself: {alone}, another one: {other}");
             assert!(alone > 0.0, "the shared application is heard");
             assert_eq!(other, 0.0, "nothing else is");
+        }
+
+        /// The sound of an application this process started reaches the per-application mix.
+        #[test]
+        #[ignore = "plays a very quiet tone"]
+        fn a_started_application_reaches_the_mix() {
+            use std::os::windows::process::CommandExt;
+            let file = quiet_tone("rustcord-quiet-child-tone.wav");
+            // PowerShell under another name: by its own it is taken for the one reading aloud.
+            let player = std::env::temp_dir().join("rustcord-tone-player.exe");
+            let system = std::env::var("SystemRoot").unwrap();
+            std::fs::copy(std::path::Path::new(&system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"), &player).unwrap();
+            let command = std::process::Command::new(&player)
+                .args(["-NoProfile", "-Command", &format!("(New-Object Media.SoundPlayer '{}').PlayLooping(); Start-Sleep 60", file.display())])
+                .creation_flags(0x0800_0000)
+                .spawn()
+                .unwrap();
+            let playing = Playing(command);
+            std::thread::sleep(Duration::from_secs(3));
+            let app = playing.0.id();
+            let heard = loudest(move |input, started| per_application(input, started, Some(app)));
+            drop(playing);
+            let _ = std::fs::remove_file(&file);
+            let _ = std::fs::remove_file(&player);
+            println!("the started application: {heard}");
+            assert!(heard > 0.0, "an application RustCord started is heard");
         }
 
         /// Stale parent ids can loop after id reuse. Unrelated applications in a loop must stay
@@ -1500,34 +1618,24 @@ mod native {
         #[test]
         fn stale_parent_cycles_neither_hang_nor_hide_applications() {
             let tree = parents(&[(5, 6), (6, 5)]);
-            assert_eq!(select_roots(&[5, 6], 10, &tree), vec![5, 6]);
+            assert_eq!(select_roots(&[5, 6], 10, &HashSet::new(), &tree), vec![5, 6]);
             // RustCord 10 descends from 1, which sits in a loop with 2: both are ancestors.
             let tree = parents(&[(10, 1), (1, 2), (2, 1), (4, 0)]);
-            assert_eq!(select_roots(&[1, 2, 4], 10, &tree), vec![4]);
+            assert_eq!(select_roots(&[1, 2, 4], 10, &HashSet::new(), &tree), vec![4]);
         }
 
-        /// A descendant of RustCord stays excluded after its parent exits and orphans it.
+        /// A helper of RustCord stays excluded after its parent exits and orphans it.
         #[test]
-        fn orphaned_descendants_stay_excluded() {
+        fn orphaned_helpers_stay_excluded() {
             let mut known = HashSet::new();
-            // 10 is RustCord; 11 its helper; 12 started by the helper; 4 is unrelated.
-            track_descendants(
-                10,
-                &parents(&[(10, 1), (11, 10), (12, 11), (4, 0)]),
-                &mut known,
-            );
+            // 10 is RustCord; 11 its helper; 12 started by the helper; 4 is another app's.
+            track_helpers(10, &HashSet::from([4, 10, 11, 12]), &parents(&[(10, 1), (11, 10), (12, 11), (4, 0)]), &mut known);
             assert_eq!(known, HashSet::from([11, 12]));
             // The helper exits: 12 keeps its stale link to 11, and 13 starts under 12.
-            track_descendants(
-                10,
-                &parents(&[(10, 1), (12, 11), (13, 12), (4, 0)]),
-                &mut known,
-            );
+            track_helpers(10, &HashSet::from([4, 10, 12, 13]), &parents(&[(10, 1), (12, 11), (13, 12), (4, 0)]), &mut known);
             assert_eq!(known, HashSet::from([12, 13]));
-            // An unrelated process never joins.
-            assert!(!known.contains(&4));
             // A recorded process that has exited is forgotten.
-            track_descendants(10, &parents(&[(10, 1), (4, 0)]), &mut known);
+            track_helpers(10, &HashSet::from([4, 10]), &parents(&[(10, 1), (4, 0)]), &mut known);
             assert!(known.is_empty());
         }
 

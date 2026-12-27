@@ -365,6 +365,10 @@ struct StreamCell {
 /// still of each. Stream Mode, quality and "Mute stream audio" live in the
 /// Voice & Video preferences (voice.json), so the next stream starts with them.
 pub struct SharePicker {
+    /// Whether the stream it was opened to change is muted: the keybind mutes
+    /// one without saving it. `None` for a new stream, and once you change it
+    /// in the picker (that is saved).
+    stream_mute: Option<bool>,
     preset_name: String,
     sources: Option<Result<Vec<voice::ScreenSource>, String>>,
     /// Capture cards and cameras, asked for the first time their tab shows (`asked`).
@@ -593,6 +597,7 @@ impl RustCord {
             (prefs.stream_resolution, prefs.stream_fps) = (720, 30);
         }
         self.share_picker = Some(SharePicker {
+            stream_mute: self.go_live.as_ref().map(|g| !g.audio),
             preset_name: String::new(),
             sources: None,
             devices: None,
@@ -820,14 +825,18 @@ impl RustCord {
         self.change_go_live(source, quality, audio);
     }
 
-    /// "Share Stream Audio" in that menu, for this stream and the next ones.
-    pub(crate) fn toggle_own_stream_audio(&mut self) {
+    /// "Share Stream Audio": in that menu for this stream and the next ones
+    /// (`remember`), by its keybind for this one only, so that a key pressed
+    /// mid-game never leaves a later stream silent.
+    pub(crate) fn toggle_own_stream_audio(&mut self, remember: bool) {
         if !self.can_change_stream() {
             return;
         }
         let Some((source, quality, audio)) = self.go_live.as_ref().map(|g| (g.source.clone(), g.quality, !g.audio)) else { return };
-        self.voice_ui.prefs.mute_stream_audio = !audio;
-        self.voice_ui.changed();
+        if remember {
+            self.voice_ui.prefs.mute_stream_audio = !audio;
+            self.voice_ui.changed();
+        }
         self.change_go_live(source, quality, audio);
     }
 
@@ -1942,6 +1951,8 @@ impl RustCord {
         let mut mute = saved.mute_stream_audio;
         let mut presets_changed = false;
         let Some(pk) = self.share_picker.as_mut() else { return };
+        let stream_mute = pk.stream_mute;
+        mute = stream_mute.unwrap_or(mute);
         if let Playing::Listing(rx) = &pk.playing {
             match rx.try_recv() {
                 Ok(names) => pk.playing = Playing::Listed(names),
@@ -1982,7 +1993,7 @@ impl RustCord {
         let mut go: Option<voice::ScreenSource> = None;
         let mut get_nitro = false;
         let mut gear = Rect::NOTHING;
-        close |= crate::style::backdrop(ctx, "share_picker_dim", Order::Foreground, 160).clicked() && now > pk.opened + 1;
+        close |= crate::style::backdrop(ctx, "share_picker_dim", Order::Foreground, crate::style::scrim(ctx)).clicked() && now > pk.opened + 1;
         let medium = crate::style::medium;
         // Discord's "xl" modal: 960 wide, and inside it the window's height less 80, at most 720.
         let width = (screen.width() - 48.0).min(960.0).floor();
@@ -2312,8 +2323,13 @@ impl RustCord {
             voice::set_stream_audio_apps(apps.clone());
             pk.audio_apps = apps;
         }
-        let chosen = (preset, custom.max_height, custom.fps, mute);
         let prefs = &mut self.voice_ui.prefs;
+        // (The stream's own mute, left as it was, isn't one to save.)
+        let untouched = stream_mute == Some(mute);
+        if let Some(pk) = self.share_picker.as_mut().filter(|_| !untouched) {
+            pk.stream_mute = None;
+        }
+        let chosen = (preset, custom.max_height, custom.fps, if untouched { prefs.mute_stream_audio } else { mute });
         if presets_changed || (prefs.stream_preset, prefs.stream_resolution, prefs.stream_fps, prefs.mute_stream_audio) != chosen {
             (prefs.stream_preset, prefs.stream_resolution, prefs.stream_fps, prefs.mute_stream_audio) = chosen;
             self.voice_ui.changed();

@@ -188,7 +188,9 @@ impl RustCord {
             .fixed_pos(pos2(anchor.right() + 8.0, anchor.center().y))
             .constrain(true)
             .show(ctx, |ui| {
-                Frame::none().fill(t.bg_floating).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).shadow(super::popups::popup_shadow()).show(ui, |ui| {
+                // Discord: --background-surface-highest under --shadow-low.
+                let shadow = egui::epaint::Shadow { offset: vec2(0.0, 1.0), blur: 4.0, spread: 0.0, color: Color32::from_black_alpha(36) };
+                Frame::none().fill(t.toast.surface).rounding(8.0).stroke(super::members::popout_ring(&t)).shadow(shadow).show(ui, |ui| {
                     ui.set_width(W);
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     match &emoji {
@@ -274,11 +276,8 @@ impl RustCord {
                                         let name_resp = ui
                                             .horizontal(|ui| {
                                                 ui.spacing_mut().item_spacing.x = 4.0;
-                                                let traits = guild_badge::Traits::of(g);
-                                                if let Some(badge) = traits.badge() {
-                                                    let (b, br) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                                                    guild_badge::paint(ui.painter(), &t, b.center(), badge, false);
-                                                    br.on_hover_ui(|ui| guild_badge::tooltip(ui, &t, &traits, badge));
+                                                if let Some(badge) = guild_badge::official(|f| g.features.as_ref().is_some_and(|fs| fs.iter().any(|x| x == f))) {
+                                                    guild_badge::official_ui(ui, &t, badge);
                                                 }
                                                 ui.add(Label::new(RichText::new(&g.name).font(bold_font(16.0)).color(t.header_primary)).truncate().sense(if clickable { Sense::click() } else { Sense::hover() }))
                                             })

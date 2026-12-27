@@ -24,14 +24,14 @@ const SETTLE: Duration = Duration::from_secs(4);
 /// What the stats graph spans.
 const GRAPH_WINDOW: Duration = Duration::from_secs(300);
 /// Discord's "connected" green (also the speaking ring).
-pub const VOICE_GREEN: Color32 = Color32::from_rgb(0x23, 0xa5, 0x5a);
+pub const VOICE_GREEN: Color32 = Color32::from_rgb(0x3d, 0x9e, 0x60);
 /// The Voice Connected box over the account row, as Discord's (.container_9U6LUN
 /// with enlarged targets): 6 px on top, the status and channel lines, a gap,
 /// the 32 px call buttons, then 12 px down to the separator.
 pub const VOICE_PANEL_H: f32 = 6.0 + 44.0 + 7.0 + 32.0 + 12.0;
 /// The line Rencord's CallTimer adds under the channel in the Voice Connected panel.
 pub const CALL_TIMER_LINE: f32 = 16.0;
-const VOICE_YELLOW: Color32 = Color32::from_rgb(0xf0, 0xb2, 0x32);
+const VOICE_YELLOW: Color32 = Color32::from_rgb(0xfd, 0xb8, 0x33);
 const VOICE_RED: Color32 = Color32::from_rgb(0xf2, 0x3f, 0x43);
 /// Segoe Fluent Icons used by the voice UI.
 pub const SIGNAL: &str = "\u{EC3B}";
@@ -451,6 +451,9 @@ pub struct VoicePrefs {
     pub toggle_screen_share_mods: u32,
     pub toggle_streamer_mode_key: u32,
     pub toggle_streamer_mode_mods: u32,
+    /// And your stream's sound, on or off.
+    pub toggle_stream_audio_key: u32,
+    pub toggle_stream_audio_mods: u32,
     /// Input Profile → Custom: the processing switches are yours to set.
     pub custom_profile: bool,
     /// Chosen camera (`voice::CameraDevice::id`) and its name; `None`: the first one.
@@ -551,6 +554,8 @@ impl Default for VoicePrefs {
             toggle_screen_share_mods: 0,
             toggle_streamer_mode_key: 0,
             toggle_streamer_mode_mods: 0,
+            toggle_stream_audio_key: 0,
+            toggle_stream_audio_mods: 0,
             toggle_mute_key: 0,
             toggle_mute_mods: 0,
             toggle_deafen_key: 0,
@@ -623,6 +628,8 @@ impl VoicePrefs {
         self.toggle_screen_share_mods = old.toggle_screen_share_mods;
         self.toggle_streamer_mode_key = old.toggle_streamer_mode_key;
         self.toggle_streamer_mode_mods = old.toggle_streamer_mode_mods;
+        self.toggle_stream_audio_key = old.toggle_stream_audio_key;
+        self.toggle_stream_audio_mods = old.toggle_stream_audio_mods;
         // (The Game Overlay has a settings page of its own.)
         self.game_overlay = old.game_overlay;
         self.overlay_only_in_games = old.overlay_only_in_games;
@@ -647,6 +654,7 @@ impl VoicePrefs {
             crate::hotkey::Toggle::Deafen => (self.toggle_deafen_key, self.toggle_deafen_mods),
             crate::hotkey::Toggle::ScreenShare => (self.toggle_screen_share_key, self.toggle_screen_share_mods),
             crate::hotkey::Toggle::StreamerMode => (self.toggle_streamer_mode_key, self.toggle_streamer_mode_mods),
+            crate::hotkey::Toggle::StreamAudio => (self.toggle_stream_audio_key, self.toggle_stream_audio_mods),
         };
         (key != 0).then_some((key, mods))
     }
@@ -659,6 +667,7 @@ impl VoicePrefs {
             crate::hotkey::Toggle::Deafen => (self.toggle_deafen_key, self.toggle_deafen_mods) = (key, mods),
             crate::hotkey::Toggle::ScreenShare => (self.toggle_screen_share_key, self.toggle_screen_share_mods) = (key, mods),
             crate::hotkey::Toggle::StreamerMode => (self.toggle_streamer_mode_key, self.toggle_streamer_mode_mods) = (key, mods),
+            crate::hotkey::Toggle::StreamAudio => (self.toggle_stream_audio_key, self.toggle_stream_audio_mods) = (key, mods),
         }
     }
 
