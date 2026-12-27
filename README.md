@@ -2,7 +2,41 @@
 
 <img src="apps/rustcord/assets/rustcord.svg" width="128" alt="RustCord logo">
 
-# RustCord
+# RustCord · Windows community build
+
+**[Community releases for Windows x64 and Arm64](../../releases)** · [Original project](https://github.com/VRonGitHub/RustCord)
+
+</div>
+
+## What changed after three weeks of daily use
+
+Three weeks with RustCord exposed problems that were easy to miss on a fresh launch.
+A stream could show the right window and still be silent. A friend could change their
+name and appear under two different names in the same client. This fork fixes the
+cases below and adds regression tests for the underlying behaviour.
+
+- **Screen sharing.** On Windows 10, a buffer size check could reject a working audio
+  stream. The capture code could also mistake an application launched from RustCord
+  for one of its own helpers and exclude its sound. This build corrects both cases
+  and adds a keyboard shortcut to toggle shared audio.
+- **Names and avatars.** Older responses could undo a recent profile change. Loaded
+  messages, direct messages, member lists and profile cards now pick up changes
+  together. Webhook messages keep their own names and pictures.
+- **Memory.** Scrolling past GIFs could leave frames in memory long after they
+  disappeared. The client now releases stale previews, limits off-screen texture
+  retention and keeps large image attachments on disk where possible until sent.
+- **Appearance.** Chat spacing, theme colours and controls more closely match the
+  Discord web client. Server badges also appear on invites, profiles and tooltips.
+
+**Still to check:** audio in a live Discord stream, badge placement and the Light,
+Ash and Onyx themes. Names can still lag behind in Inbox → Unreads and newly loaded
+forum previews.
+
+**Before installing:** this fork distributes unsigned Windows installers with SHA-256
+checksums. To stay on this build, turn off automatic updates in **Settings → About**.
+The badges, donation links and benchmarks below refer to the original project.
+
+<div align="center">
 
 **A lightweight, native Discord client for Windows, Linux and macOS, written in Rust.**<br>
 No Electron, no browser engine: one small program that looks and feels like Discord.
@@ -45,6 +79,11 @@ No Electron, no browser engine: one small program that looks and feels like Disc
 <a id="downloads"></a>
 ## 📦 Downloads
 
+**[Windows community builds and checksums](../../releases)** are published from this fork.
+The installation instructions and release attestations below apply to upstream RustCord.
+
+### Official RustCord downloads
+
 Download RustCord from its website, **[rustcord.app](https://rustcord.app/download)**, or
 from the [Releases](https://github.com/VRonGitHub/RustCord/releases) page, which has every
 file and checksum. Only download it from those two: other sites that offer it, such as
@@ -52,7 +91,7 @@ rustcord.net, are fakes, and that one spreads malware.
 
 Releases from 0.4.48 on can't be changed once published and come with GitHub's release
 attestation, so with the [GitHub CLI](https://cli.github.com) you can check that a file is
-exactly the one published here:
+exactly the one published by the original project:
 
 ```sh
 gh release verify-asset v<version> <file> -R VRonGitHub/RustCord
