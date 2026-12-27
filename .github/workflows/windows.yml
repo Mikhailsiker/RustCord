@@ -1,14 +1,14 @@
 # Builds and tests RustCord on Windows on GitHub's machines, the way the
 # README's Quick Start builds it from source, so a change that breaks the
 # Windows build shows up on its pull request. It builds the installer too,
-# with build-installer.cmd and checks it installs without questions. Only the
-# ARM64 installer ships from here. The maintainer builds x64 locally.
+# with build-installer.cmd and checks it installs without questions. Official x64 builds
+# are made locally. Forks can publish a community x64 build with a community-* tag.
 name: Windows build
 
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    tags: ["v*", "community-*"]
     paths-ignore: &no-app-code
       # Nothing here ends up in RustCord for Windows. (A version tag always builds.)
       - "*.md"
@@ -160,6 +160,15 @@ jobs:
             dist/*-arm64.exe.sha256
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@v7
+        if: matrix.arch == 'x64' && github.event.repository.fork && startsWith(github.ref, 'refs/tags/community-')
+        with:
+          name: rustcord-windows-x64
+          path: |
+            dist/RustCordSetup-*.exe
+            dist/RustCordSetup-*.exe.sha256
+          if-no-files-found: error
+
   test:
     if: *once
     strategy: *machines
@@ -200,3 +209,37 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: gh release upload "$TAG" dist/*-arm64.exe dist/*-arm64.exe.sha256 --clobber
+
+  community-release:
+    needs: [build, test]
+    if: github.event.repository.fork && startsWith(github.ref, 'refs/tags/community-')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: rustcord-windows-*
+          merge-multiple: true
+          path: dist
+      - name: Verify the installers and publish the community build
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum --check ./*.sha256
+          cat > notes.md <<'NOTES'
+          Unofficial Windows build based on RustCord 0.4.61. The installers are unsigned.
+          Choose the standard installer for x64 or the arm64 installer for Windows on Arm.
+          Each installer has a matching SHA-256 checksum.
+
+          - Fix Windows stream audio capture for applications launched from RustCord and add a shortcut to toggle the shared audio.
+          - Refresh names and avatars in loaded chats, direct messages, member lists and profiles while preserving webhook identities.
+          - Release stale GIF previews, limit off-screen texture retention and keep large image attachments on disk until sent.
+          - Refine theme colours and spacing, and show server badges on invites, profiles and tooltips.
+
+          Live Discord streaming and all theme variants have not been verified manually.
+          NOTES
+          gh release create "$TAG" --verify-tag --title "RustCord ${TAG#community-} (community build)" --notes-file notes.md ./*.exe ./*.sha256
